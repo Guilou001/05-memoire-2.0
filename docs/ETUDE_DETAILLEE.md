@@ -1,229 +1,152 @@
-# Méthodes, vérifications et résultats détaillés
+# Prévision des rendements mensuels et sélection des actions au Canada et aux États-Unis
 
-[Revenir à la présentation du projet](../README.md). Cette page conserve les calculs, les comparaisons secondaires et les sources.
+Guillaume Vaudescal, 16 décembre 2026. [Synthèse illustrée](../README.md) · [Mémoire de 2024](https://github.com/Guilou001/04-memoire-uqam-2024) · [Version précédant les corrections](https://github.com/Guilou001/05-memoire-2.0/tree/819abcfd9a967a1844e90ed54e06d52aff3db910)
 
-## 1. Pourquoi une version 2
+## 1. Ce que nous cherchons à mesurer
 
-La version 1 reproduit le mémoire à l'identique et documente quatre problèmes, chacun mesuré dans
-[son dépôt](https://github.com/Guilou001/04-memoire-uqam-2024) : les hyperparamètres étaient choisis sur la
-période de test ; les variables macroéconomiques étaient alignées un mois en avance sur le rendement à
-prédire ; plusieurs modèles prédisaient la même valeur pour tous les titres (leurs portefeuilles se
-réduisaient à l'ordre alphabétique des colonnes) ; et les coûts de transaction étaient à zéro. Or un
-backtest n'a de valeur que si l'information utilisée était disponible au moment de décider, et que si les
-frictions sont payées. Ce dépôt reconstruit donc tout le protocole autour de cette exigence, en gardant la
-question, les données et les familles de modèles du mémoire.
+Lorsque l’on dispose de l’historique des cours, dans quelle mesure l’ajout d’indicateurs économiques permet-il de réduire les erreurs de prévision ? Dans un deuxième temps, cette réduction se traduit-elle par un meilleur classement des titres et par des rendements plus élevés après les coûts de transaction ?
 
-## 2. Ce que la version 2 fait de différent, point par point
+Nous comparons les mêmes familles de modèles sur les mêmes couples titre et mois. Pour chaque pays et chaque famille, nous avons estimé une version à partir des prix seuls, puis une autre en y ajoutant les variables économiques. Chaque variante possède ses propres paramètres sélectionnés avant 2008. L’écart mesure donc la contribution de l’ensemble des changements associés à l’ajout de ces données, y compris le nouveau réglage du modèle.
 
-| Problème de la v1 | Correction ici | Où dans le code |
-|---|---|---|
-| Macro un mois dans le futur | La macro attachée à une date de formation est la dernière ligne **publiée** avant cette date (décalage de 2 mois, convention FRED-MD vérifiée) | `panel.py`, paramètre `macro_lag` |
-| Hyperparamètres choisis sur le test | Grilles évaluées sur 2004-2007 (entraînement 2000-2003), puis **gelées** ; 2008-2024 ne sert qu'à mesurer | `runner.py`, `select_hyperparameters` |
-| Un seul chemin d'évaluation | Validation croisée purgée combinatoire : 28 chemins hors échantillon avec purge, le retrait des mois d'entraînement dont l'information chevauche un bloc de test, et embargo, une marge d'un mois retirée en plus de part et d'autre de chaque bloc, d'où une **distribution** de Sharpe par modèle. Les 28 chemins sont ensuite agrégés en 8 blocs DISJOINTS avant la probabilité de suroptimisation (PBO, 500 partitions équilibrées tirées au hasard, graine fixée) : donner à la CSCV des colonnes qui se chevauchent met les mêmes mois des deux côtés de chaque partition et effondre la mesure | `validation.py`, `metrics.pbo_cscv` |
-| Coûts à zéro | 10 points de base par unité échangée, rotation mesurée, tout se lit **net** | `portfolio.py` |
-| Sharpe brut sans correction | Sharpe déflaté (Bailey et López de Prado, 2014) : la probabilité que le Sharpe survive au nombre d'essais tentés, calculée avec la variance des Sharpe mesurée entre ces essais ; t-stat de Newey-West, la statistique de test dont l'erreur type corrige l'autocorrélation et l'hétéroscédasticité des rendements mensuels | `metrics.py` |
-| Macro seule comme prédicteur | Sept caractéristiques par titre (momentum 1, 3, 6 et 12-2 mois, volatilités, rendement quotidien maximal), normalisées en rangs par date, **interagies** avec des facteurs macro appris par ACP, l'analyse en composantes principales, qui résume les dizaines de séries macro en quelques facteurs, à l'intérieur de chaque pli | `panel.py`, `models.py` |
-| Modèles constants non détectés | Une date où toutes les prédictions sont égales est neutralisée (aucune position) au lieu de sélectionner par ordre alphabétique | `portfolio.py`, `quantile_weights` |
-| Étalage de modèles sans référence | Deux repères sans apprentissage : l'équipondéré, et le classement mécanique momentum/volatilité, le contrôle proposé par Nagel (2025) contre les faux gains de complexité ; son score se calcule sur le momentum et la volatilité **bruts**, recalculés depuis les prix, jamais sur les rangs normalisés du panel | `portfolio.momentum_vol_benchmark` |
+Les [résultats du mémoire](https://github.com/Guilou001/04-memoire-uqam-2024/blob/main/docs/AUDIT_2026-12-16.md) concernent quatre régressions et quatre classifications. La présente étude compare sept régressions et une combinaison de leurs classements. Nous avons modifié le calendrier, la sélection des titres, les variables, les modèles et les frais. Une différence de rendement entre les deux études ne peut donc être attribuée à une seule correction.
 
-Le zoo de modèles reste dans l'esprit du mémoire (ridge, filet élastique, forêt aléatoire, Extra Trees,
-gradient boosting, petit perceptron), avec deux ajouts de la littérature récente : le **ridge à traits de
-Fourier aléatoires** de Kelly, Malamud et Zhou (2024), et un **ensemble** (moyenne des prédictions
-standardisées). Tout est scikit-learn : pas de dépendance fragile.
+## 2. Données retenues et calendrier
 
-## 3. La méthode, pas à pas
+Les séries quotidiennes de prix ajustés proviennent de Yahoo Finance. Les [listes de titres](../scripts/fetch_data.py) comportent 50 titres canadiens et 50 américains. Les titres appartiennent à un ensemble fixé rétrospectivement. Les listes ne reproduisent pas les entrées et sorties historiques des indices.
 
-1. **Construire le panel.** Une ligne = un titre à une date de formation (un 1er de mois). La cible est le
-   rendement du mois qui commence à cette date. Les caractéristiques n'utilisent que des prix antérieurs ;
-   la macro attachée est la dernière publiée. Un test automatique vérifie chacun de ces alignements.
-2. **Choisir les réglages, puis les geler.** Chaque famille de modèles essaie sa petite grille sur
-   2004-2007. Le meilleur réglage est retenu une fois pour toutes : quand la période de test commence, plus
-   rien ne bouge. Chaque essai est compté et son Sharpe de validation conservé, car le nombre d'essais et
-   la variance des Sharpe entre essais entrent tous deux dans le Sharpe déflaté.
-3. **Mesurer deux fois.** D'abord en marche avant (réentraînement annuel sur fenêtre croissante,
-   prédictions mensuelles), le protocole lisible ; ensuite en validation croisée purgée combinatoire, le
-   protocole robuste, qui juge chaque modèle sur 28 chemins hors échantillon et alimente la PBO.
-4. **Payer les coûts, compter les positions.** Chaque mois, achat du quintile du haut, vente à découvert du
-   quintile du bas (10 titres de chaque côté), poids égaux, 10 pb par unité échangée.
-5. **Ne croire un Sharpe que déflaté.** Chaque Sharpe net est accompagné de sa t-stat Newey-West et de son
-   Sharpe déflaté ; la grille entière passe à la PBO, lue contre son repère sous H0 (0,43 pour sept
-   configurations, `metrics.niveau_nul_pbo`) et non contre 0,50.
+Nous utilisons le calendrier de l’indice composé S&P/TSX au Canada et du S&P 500 aux États-Unis. Le nom du fichier canadien contient « TSX60 », mais le symbole téléchargé est celui de l’indice composé. Les cours isolés inscrits hors séance ne déterminent pas le prix d’exécution. Si le premier cours du mois manque après le début de cotation d’un titre, la construction du panel s’interrompt.
 
-## 4. Les résultats complets (mesurés, walk-forward 2008-2024, nets de 10 pb)
+| Étape | Première date mensuelle | Dernière date mensuelle | Mois |
+|---|---|---|---:|
+| Estimation initiale après constitution des historiques | Février 2001 | Novembre 2003 | 34 |
+| Choix des paramètres | Janvier 2004 | Novembre 2007 | 47 |
+| Évaluation chronologique | Janvier 2008 | Avril 2024 | 196 |
 
-Sept familles de modèles plus l'ensemble, hyperparamètres gelés sur 2004-2007, réentraînement annuel.
-Dans les tableaux : R² HÉ, le R² hors échantillon, mesuré contre la prévision zéro (convention Gu, Kelly
-et Xiu, 2020) ; TCAC, le taux de croissance annuel composé, net de coûts ; DSR, le Sharpe déflaté, la
-probabilité que le Sharpe survive aux 33 essais réellement menés, les 25 réglages de la grille de
-validation (comptés dans `models.grid()`) plus les 8 modèles évalués, avec la variance des Sharpe mesurée
-entre ces essais ; au-dessus de 0,95, on peut y croire. Chiffres copiés de
-`results/tables/walk_forward_canada.csv` et `results/tables/walk_forward_usa.csv`.
+Les observations du mois de décembre précédant chacune des deux premières décisions de janvier ne sont pas encore utilisables à ces dates. En effet, la position de décembre prend fin à la première clôture de janvier. Elle ne peut servir à estimer les ordres qui s’exécuteront à cette même clôture.
 
-**États-Unis (50 titres S&P 500).**
+À compter de 2008, nous réestimons les modèles en janvier avec tous les mois dont le rendement est déjà observé. Les coefficients restent fixes pendant l’année. Les variables utilisées pour classer les titres et les portefeuilles sont mises à jour chaque mois. Les [dates canadiennes](../results/tables/calendrier_canada.csv) et [américaines](../results/tables/calendrier_usa.csv) distinguent le mois civil, la date de transaction et la date de sortie.
 
-| Portefeuille | R² HÉ | TCAC net | Sharpe net | Rotation/mois | DSR |
-|---|---:|---:|---:|---:|---:|
-| Ridge | −0,17 | −2,9 % | −0,12 | 2,0 | 0,00 |
-| Filet élastique | −0,01 | 1,1 % | 0,27 | 0,2 | 0,01 |
-| Forêt aléatoire | −0,02 | −1,4 % | −0,03 | 2,2 | 0,00 |
-| Extra Trees | −0,04 | −4,8 % | −0,28 | 2,3 | 0,00 |
-| Hist Gradient Boosting | −0,22 | −6,0 % | −0,34 | 2,5 | 0,00 |
-| Perceptron (MLP) | −3,20 | −3,2 % | −0,21 | 2,8 | 0,00 |
-| Ridge à traits aléatoires (RFF) | 0,01 | −10,7 % | −1,12 | 3,2 | 0,00 |
-| Ensemble | | −2,3 % | −0,10 | 2,3 | 0,00 |
-| Contrôle momentum/volatilité | | −3,9 % | −0,18 | 1,1 | |
-| **Équipondéré long only** | | **10,6 %** | **0,72** | | |
+Le prix d’exécution est la première clôture du mois. Pour une action i et un mois t, le rendement réalisé est le rapport entre cette clôture au mois t+1 et celle au mois t, diminué de un. La première position est prise le 2 janvier 2008. La dernière prend fin le 1er mai 2024. Les 19 600 rendements ont été comparés aux premières cotations des deux fichiers de prix.
 
-**Canada (50 titres TSX).**
+## 3. Variables financières et macroéconomiques
 
-| Portefeuille | R² HÉ | TCAC net | Sharpe net | Rotation/mois | DSR |
-|---|---:|---:|---:|---:|---:|
-| Ridge | −0,03 | −1,2 % | 0,06 | 2,6 | 0,00 |
-| Filet élastique | 0,01 | −2,3 % | −0,27 | 0,1 | 0,00 |
-| Forêt aléatoire | 0,02 | 3,3 % | 0,27 | 2,7 | 0,00 |
-| Extra Trees | 0,01 | 2,2 % | 0,21 | 2,5 | 0,00 |
-| Hist Gradient Boosting | 0,00 | 4,1 % | 0,31 | 2,7 | 0,01 |
-| Perceptron (MLP) | −1,05 | 0,4 % | 0,11 | 3,1 | 0,00 |
-| Ridge à traits aléatoires (RFF) | 0,01 | −8,0 % | −0,63 | 3,2 | 0,00 |
-| Ensemble | | 1,1 % | 0,16 | 2,7 | 0,00 |
-| Contrôle momentum/volatilité | | −5,4 % | −0,16 | 1,1 | |
-| **Équipondéré long only** | | **11,4 %** | **0,85** | | |
+Les [caractéristiques des actions](../src/memoire2/panel.py) utilisent exclusivement les cours antérieurs au premier jour du mois. Nous retenons les rendements sur un, trois et six mois, le rendement des onze mois précédant le dernier mois, et la volatilité des douze derniers rendements mensuels. Nous ajoutons l’écart type des rendements quotidiens et le rendement quotidien maximal du mois écoulé. Chaque mois, nous remplaçons les valeurs par leurs rangs parmi les titres admissibles, ramenés entre −0,5 et 0,5.
 
-![Croissance nette, États-Unis](../results/figures/richesse_nette_usa.png)
+Pour le Canada, nous utilisons les 410 séries transformées de [Fortin-Gagnon, Leroux, Stevanovic et Surprenant (2022)](https://www.stevanovic.uqam.ca/DS_LCMD.html). Le fichier local couvre janvier 1981 à avril 2024. Pour les États-Unis, les 126 séries du fichier local correspondent aux 785 mois du millésime de juin 2024 de [FRED-MD, McCracken et Ng](https://www.stlouisfed.org/research/economists/mccracken/fred-databases). La ligne des codes de transformation manquait dans l’extrait utilisé précédemment.
 
-Comment lire cette figure : chaque courbe est la valeur d'un dollar investi début 2008 dans le portefeuille
-long short net de coûts du modèle, en échelle logarithmique (une pente constante y signifie un taux de
-croissance constant, et les pertes se lisent aussi bien que les gains) ; la courbe noire tiretée est
-l'équipondéré long only, le repère à battre. Aucune courbe de modèle ne la rejoint.
+Nous avons vérifié les valeurs et les absences par rapport au fichier officiel. Les [transformations](../src/memoire2/data.py) utilisent les codes associés au nom de chaque série. La [notice de la Réserve fédérale de Saint-Louis](https://files.stlouisfed.org/files/htdocs/econ/mccracken/fred-databases/Appendix_Tables_Update.pdf) détaille les transformations.
 
-![Croissance nette, Canada](../results/figures/richesse_nette_canada.png)
+| Transformation des données américaines | Nombre de séries |
+|---|---:|
+| Niveau | 11 |
+| Première différence | 19 |
+| Logarithme | 10 |
+| Première différence du logarithme | 52 |
+| Deuxième différence du logarithme | 33 |
+| Variation du taux de croissance | 1 |
 
-Comment lire cette figure : mêmes conventions que la figure américaine. Trois modèles d'arbres finissent
-au-dessus d'un dollar, mais loin sous la courbe tiretée de l'équipondéré ; le ridge à traits aléatoires
-(RFF) détruit la mise dans les deux pays.
+Un mois manquant dans les niveaux américains reprend la dernière valeur connue avant transformation. En avril 2020, les séries CP3Mx et COMPAPFFx reprennent respectivement 1,35 et 0,70. Le taux du papier commercial à trois mois affiche ainsi une variation nulle. L’écart de taux reste à 0,70. Cette hypothèse rétablit juin 2020 sans employer d’observation de mai.
 
-Comment lire ces résultats, en cinq constats :
+Nous décalons les observations économiques de deux mois. La liste des variables retenues est fixée à la première date de formation. Pour les lacunes résiduelles des séries transformées, on conserve la dernière observation pendant un mois, puis on utilise la moyenne des observations antérieures disponibles. Cinq séries canadiennes interrompues après septembre 2020 sont concernées. Les [tests de calendrier](../tests/test_dates.py) contrôlent notamment l’absence de remplissage par des valeurs ultérieures.
 
-- **Aucun des huit modèles ne bat l'équipondéré dans les échantillons publiés.** Les expositions au marché diffèrent, car les modèles vendent aussi à découvert. Le meilleur cas est le gradient
-  boosting canadien : 4,1 % net par an (Sharpe 0,31, t de Newey-West 1,33, DSR 0,195 avec horizons harmonisés), contre 11,4 %
-  (Sharpe 0,85) pour le simple équipondéré. Aucun DSR n'atteint 0,95 : aucun Sharpe ne survit à la
-  correction du nombre d'essais, une fois la variance entre essais mesurée sur les 33 essais réellement
-  menés plutôt que supposée.
-- **La rotation est le tueur.** Les modèles rebrassent 2 à 3 fois le portefeuille chaque mois ; à 10 points
-  de base, cela coûte 2,5 à 4 % par an, plus que le signal qu'ils extraient. Le ridge à traits aléatoires
-  (le « virtue of complexity » de Kelly, Malamud et Zhou, 2024) est le cas extrême : ses prédictions
-  changent sans cesse, rotation de 3,2, et il finit dernier des deux pays, exactement la mécanique
-  d'échec décrite par Jensen, Kelly, Malamud et Pedersen (2026) et le soupçon de Nagel (2025).
-- **La ligne plate du filet élastique américain n'est pas une victoire.** Sa pénalité L1 annule presque
-  tous les coefficients, ses prédictions deviennent égales entre titres, et le garde-fou anti-classement-
-  alphabétique le sort alors du marché : son Sharpe de 0,27 est surtout celui de ne rien faire. Le compte
-  est publié depuis l'audit du 2026-08-29 dans la colonne `mois_actifs` : **12 mois sur 195**, tous en
-  2008, dernier rendement non nul en janvier 2009. Un Sharpe qui divise la moyenne de douze mois d'activité
-  par l'écart type de seize ans mesure surtout la longueur de l'inaction ; la figure du Sharpe déflaté le
-  porte à côté du nom du modèle. La v1 aurait affiché ce modèle comme gagnant ; la v2 montre qu'il est vide.
-- **Le Canada ressort mieux que les États-Unis** (les arbres y sont tous positifs nets, R² HÉ légèrement
-  positifs), ce qui rejoint l'intuition du mémoire : un marché plus petit, moins arbitré, laisse un peu plus
-  de prévisibilité : les arbres canadiens battent au moins le contrôle momentum/volatilité (Sharpe −0,16),
-  le classement mécanique sans apprentissage. Mais « un peu plus » reste loin du repère passif, et la
-  validation croisée purgée reprend l'avantage apparent : sur les 28 chemins CPCV, aucune boîte n'est
-  entièrement à droite de zéro ; celle des Extra Trees canadiens et celle du gradient boosting américain
-  sont franchement à gauche, et trois autres (RFF canadien, MLP et RFF américains) finissent au ras de
-  zéro (figures ci-dessous). La PBO ressort à
-  0,35 au Canada et 0,09 aux États-Unis, contre un repère de 0,43 sous H0 pour sept configurations
-  (`results/tables/pbo_canada.json`, `pbo_usa.json`) : le classement interne des modèles est plutôt
-  stable d'un découpage à l'autre, ce qui ne dit rien de leur niveau, faible partout. Ces deux
-  nombres remplacent le 0,11 et le 0,01 publiés jusqu'à l'audit du 2026-08-29, obtenus en donnant à
-  la CSCV les 28 chemins CPCV, qui se chevauchent : avec deux blocs de test sur huit, chaque bloc
-  est jugé dans sept chemins, si bien que les deux moitiés d'une partition portaient sur les mêmes
-  mois et que la PBO s'effondrait. La matrice porte désormais un Sharpe par bloc DISJOINT ; l'écart
-  est reproduit sur du bruit pur par `test_pbo_colonnes_chevauchantes_ecrase_la_mesure`.
-- **Le petit R² positif des arbres n'est pas du talent de classement.** Un test placebo le montre : en
-  mélangeant aléatoirement les cibles (plus aucun lien entre variables et rendements), les Extra Trees
-  canadiens gardent un R² hors échantillon de +0,013, comparable au +0,014 obtenu sur les vraies
-  cibles (`results/tables/placebo.csv`). En effet, le R² à la Gu-Kelly-Xiu se mesure contre la prévision
-  zéro : un modèle très régularisé qui prédit simplement « les rendements sont en moyenne positifs »
-  marque ces points sans classer les titres. Le portefeuille long short, qui neutralise ce niveau moyen,
-  remet les compteurs à leur vraie valeur : autour de zéro.
+Les deux bases contiennent des révisions. Une date décalée de deux mois ne garantit pas que toutes les valeurs étaient déjà publiées sous cette forme. Il faudrait connaître les dates de diffusion et les versions successives de chaque série pour mener une étude en temps réel.
 
-![Sharpe déflaté par modèle](../results/figures/dsr_par_modele.png)
+## 4. Estimation et validation
 
-Comment lire cette figure : un trait horizontal par modèle donne son ratio de Sharpe annualisé net
-sur 2008-2024, et le trait tireté orange marque le seuil SR0, le meilleur Sharpe qu'on attend de la
-seule chance après les 33 essais menés (Bailey et López de Prado, 2014). La bande grise de droite
-porte deux probabilités, pas des Sharpe, d'où son fond distinct et l'arrêt des graduations avant
-elle : le Sharpe déflaté mesuré, et sa variante à horizon égal. Le meilleur modèle canadien plafonne
-à 0,31 de Sharpe contre un seuil de 0,91, et le meilleur américain à 0,27 contre 0,92 : c'est cet
-écart, et non un défaut de calcul, qui laisse le Sharpe déflaté à 0,007 au mieux.
+Nous avons résumé les séries économiques à l’aide d’une analyse en composantes principales. Nous standardisons chaque série en utilisant sa moyenne et son écart type sur la période d’entraînement. Une seule ligne par mois entre dans cette estimation afin de ne pas augmenter le poids des mois qui comptent davantage de titres.
 
-Le seuil pointillé gris est la même barre calculée après avoir remis les essais au même horizon que
-le Sharpe jugé. Les 25 réglages de la grille sont mesurés sur 48 mois de validation, les 8 familles
-sur 196 mois de test ; comme la variance d'échantillonnage d'un Sharpe décroît en 1/T, les essais
-courts gonflent la dispersion, donc le seuil, donc écrasent le Sharpe déflaté, et le biais joue en
-faveur du verdict de ce dépôt. La correction (statut modélisé, `metrics.variance_essais_a_l_horizon`)
-ramène le seuil de 0,91 à 0,52 et le meilleur Sharpe déflaté de 0,007 à 0,195. Le verdict tient dans
-les deux lectures : 0,195 reste très loin de 0,95.
+Les sept caractéristiques financières sont associées aux huit premières composantes et à 21 interactions entre ces caractéristiques et les trois premières composantes. On obtient donc 36 variables, comparativement à sept dans la variante fondée sur les cours seuls. La standardisation et les composantes sont réestimées à chaque nouvelle estimation. La [définition des sept modèles](../src/memoire2/models.py) donne les paramètres fixes et les grilles.
 
-La version précédente de cette figure portait le Sharpe déflaté lui-même sur un axe de 0 à 1. Comme
-toutes les valeurs valaient au plus 0,007, les seize barres étaient invisibles et l'étiquette « 0,00 »
-se répétait seize fois : la figure était vraie et ne montrait rien. Chiffres : colonnes `sharpe_net`,
-`dsr` et `sharpe_seuil_dsr` de `results/tables/walk_forward_canada.csv` et `walk_forward_usa.csv`.
+| Méthode | Paramètres comparés | Combinaisons |
+|---|---|---:|
+| Ridge | Pénalité de 1, 10 ou 100 | 3 |
+| Elastic Net | Pénalité de 0,0005, 0,001 ou 0,01 | 3 |
+| Forêt aléatoire | 20, 50 ou 100 observations minimales par feuille | 3 |
+| Extra Trees | 20, 50 ou 100 observations minimales par feuille | 3 |
+| Gradient boosting | Taux de 0,03 ou 0,05 et profondeur de 2 ou 3 | 4 |
+| Réseau de neurones | Pénalité de 0,0001, 0,001 ou 0,01 | 3 |
+| Ridge non linéaire | 1 000 ou 3 000 transformations de Fourier et pénalité de 100, 1 000 ou 10 000 | 6 |
 
-![Sharpe CPCV, Canada](../results/figures/cpcv_canada.png)
+Pour chaque variante et chaque pays, les 25 combinaisons sont comparées sur les 47 mois de validation. Pour chaque méthode, nous retenons le réglage qui minimise la somme des erreurs au carré. Les deux méthodes qui permettent un arrêt anticipé sur un sous-échantillon aléatoire n’utilisent pas cette option. La graine des modèles est fixée à 123.
 
-Comment lire cette figure : chaque boîte est la distribution des Sharpe nets du modèle sur les 28 chemins
-de la validation croisée purgée (avec purge et embargo) ; la boîte va du premier au troisième quartile, le
-trait interne est la médiane, les moustaches couvrent le reste de la distribution, les cercles isolent les
-chemins atypiques, et la ligne verticale grise marque zéro. Une stratégie robuste aurait sa boîte entière
-à droite de zéro ; aucune ne l'est, et celle des Extra
-Trees est entièrement à gauche. Le filet élastique, dont les prédictions deviennent constantes sur ces
-chemins (aucune position, Sharpe non calculable), est retiré de la figure et signalé en note.
+Les paramètres retenus et leurs résultats de validation sont disponibles pour le Canada [avec les indicateurs](../results/tables/validation_canada.csv) et [avec les prix seuls](../results/tables/validation_prix_canada.csv), puis pour les États-Unis [avec les indicateurs](../results/tables/validation_usa.csv) et [avec les prix seuls](../results/tables/validation_prix_usa.csv).
 
-![Sharpe CPCV, États-Unis](../results/figures/cpcv_usa.png)
+À chaque date, nous retranchons la moyenne des prévisions de chaque modèle et divisons les écarts par leur écart type transversal. Un écart type inférieur ou égal à 10⁻¹² donne une contribution nulle. La moyenne des sept scores standardisés fournit le huitième classement. Cette combinaison ne prévoit pas un niveau de rendement.
 
-Comment lire cette figure : mêmes conventions que la figure canadienne. Le gradient boosting, pourtant
-meilleur modèle canadien en marche avant, a ici sa boîte entièrement à gauche de zéro : ce qu'un seul
-chemin d'évaluation donne, la distribution des chemins le reprend.
+## 5. Erreur de prévision et classement
 
-En une phrase : **avec l'information réellement disponible, des réglages choisis sans tricher et des coûts
-payés, la prédiction mensuelle macro + momentum ne bat pas un portefeuille naïf sur 2008-2024** ; c'est la
-réponse, plus modeste mais solide, à la question du mémoire.
+Selon la convention de [Gu, Kelly et Xiu (2020)](https://academic.oup.com/rfs/article/33/5/2223/5758276), le R² hors échantillon se calcule comme un moins le rapport entre la somme des erreurs au carré et celle des rendements au carré. La prévision de référence vaut zéro. Nous utilisons des rendements totaux et un taux sans risque nul, ce qui diffère des rendements excédentaires de l’article.
 
-## 5. Reproduire
+Le contrôle des [prévisions communes](../scripts/placebo.py) attribue à chaque titre la moyenne des prévisions du mois. La prévision commune ne contient aucun rendement réalisé du mois. Elle permet d’évaluer la précision que l’on conserve en supprimant tout classement individuel. Le [tableau](../results/tables/placebo.csv) comprend aussi un R² des écarts à la moyenne mensuelle. Pour ce dernier, nous retranchons les moyennes respectives des rendements observés et prévus uniquement lors de l’évaluation.
+
+Pour mesurer l’apport des données économiques, nous calculons également chaque mois la différence entre les erreurs au carré de la variante financière et celles de la variante enrichie. Nous en prenons la moyenne entre titres, puis entre mois. Une valeur positive favorise la variante enrichie.
+
+Pour le modèle Extra Trees canadien, la statistique associée à cette réduction d’erreur vaut 2,60. Celle de l’écart de rendement net vaut 0,77. La première concerne les erreurs de prévision et la seconde la rémunération du classement. Les erreurs types de [Newey et West](https://www.nber.org/papers/t0055) utilisent six retards mensuels et tiennent compte de la dépendance temporelle. Ces statistiques restent exploratoires, compte tenu du nombre de modèles comparés.
+
+## 6. Pondération et frais de transaction
+
+Chaque côté du portefeuille représente initialement 100 % du capital. Les titres classés parmi les dix premiers reçoivent un poids positif et les dix derniers un poids négatif. S’il reste deux places pour quatre actions à égalité, chacune reçoit 5 % du capital. Les ordres opposés sur un même titre se compensent. Une prévision identique pour tous les titres laisse le portefeuille sans position.
+
+Nous calculons les poids avant transaction en multipliant chaque poids précédent par un plus le rendement du titre, puis en divisant par un plus le rendement net du portefeuille. Le montant échangé est la somme des variations absolues entre ces poids et les nouveaux poids visés. Les coûts de transaction correspondent à 0,001 fois ce montant. La trésorerie finance les frais et ne rapporte aucun intérêt.
+
+La constitution initiale représente deux fois le capital pour une stratégie à dix achats et dix ventes et une fois le capital pour la référence équipondérée. Les deux références suivent la même règle de frais. La valeur finale est mesurée avant liquidation. Les coûts d’emprunt, les contraintes de disponibilité des titres et les écarts variables entre cours acheteur et vendeur restent exclus.
+
+La règle mécanique classe les titres selon leur momentum divisé par leur volatilité mensuelle sur douze mois. Les scores publiés pour le [Canada](../results/tables/momentum_canada.csv) et les [États-Unis](../results/tables/momentum_usa.csv) sont calculés avant la transformation en rangs. Ce choix s’inscrit dans la discussion sur les modèles complexes et le momentum de [Nagel (2025)](https://www.nber.org/papers/w34104). Il s’agit d’une référence propre à cette étude.
+
+## 7. Résultats après frais
+
+Le taux de croissance annuel composé est obtenu en multipliant les facteurs de rendement mensuels, puis en élevant le produit à la puissance 12/196 et en retranchant un. Les [séries canadiennes](../results/tables/mensuel_canada.csv) et [américaines](../results/tables/mensuel_usa.csv) fournissent les rendements bruts et nets, les montants échangés et les nombres de positions. Les deux colonnes par pays comparent les variantes avec les mêmes dates et la même hypothèse de coûts.
+
+| Modèle | Canada, cours seuls | Canada, avec indicateurs | États-Unis, cours seuls | États-Unis, avec indicateurs |
+|---|---:|---:|---:|---:|
+| Ridge | −6,94 % | −3,60 % | −0,76 % | −3,40 % |
+| Elastic Net | −8,12 % | −2,82 % | 0,00 % | 0,00 % |
+| Forêt aléatoire | −6,39 % | 0,92 % | −2,81 % | −6,21 % |
+| Extra Trees | −4,39 % | −1,36 % | 0,34 % | −1,74 % |
+| Gradient boosting | −6,89 % | 0,69 % | −2,33 % | −4,20 % |
+| Réseau de neurones | −1,79 % | −1,99 % | −4,87 % | −5,76 % |
+| Ridge non linéaire | −4,74 % | −4,14 % | −2,84 % | −4,85 % |
+| Combinaison | −2,25 % | −0,64 % | −3,34 % | −3,91 % |
+
+En comparant les rendements annuels composés, l’ajout des indicateurs améliore sept des huit stratégies au Canada, combinaison comprise. Aux États-Unis, sept obtiennent un résultat inférieur et Elastic Net demeure sans position dans les deux variantes. Les différences de rendement annuel composé et les moyennes d’écarts mensuels ne coïncident pas nécessairement, puisque la composition dépend également de la volatilité.
+
+## 8. Stabilité du classement et essais multiples
+
+Nous calculons le ratio de Sharpe en divisant le rendement mensuel net moyen par son écart type et en multipliant le quotient par la racine de douze. La baisse maximale est mesurée à partir du plus haut niveau déjà atteint, mise initiale incluse.
+
+Pour le [ratio de Sharpe déflaté](https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf), nous mesurons la dispersion des ratios mensuels sur les 196 mêmes mois. Les sept stratégies comparables incluent la combinaison et excluent Elastic Net, dont le ratio est indéfini sur au moins une partie des observations. Nous n’avons pas mélangé les 25 essais de validation de 47 mois et les résultats des modèles sur 196 mois.
+
+Au Canada, le meilleur ratio annualisé atteint 0,148, comparativement à un seuil estimé de 0,218. Aux États-Unis, les sept ratios sont négatifs et le seuil vaut 0,225. Les valeurs déflatées maximales sont de 0,390 et de 0,111. Le calcul utilise sept essais comme hypothèse de travail. Les rendements sont corrélés et ce calcul ne couvre pas l’ensemble des variantes envisagées depuis 2024.
+
+La [validation symétrique de Bailey et ses coauteurs (2017)](https://scholarworks.wmich.edu/math_pubs/42/) porte directement sur les rendements mensuels nets issus de l’évaluation chronologique. Nous constituons huit blocs de 24 ou 25 mois, puis examinons les 70 choix possibles de quatre blocs. Le ratio est recalculé sur les mois réunis de chaque moitié. Nous retenons la stratégie ayant le meilleur ratio sur une moitié et examinons son rang sur l’autre. Les gagnants ex æquo se partagent le poids de la partition.
+
+Le rang est strictement inférieur à la médiane dans 59 partitions au Canada et 38 aux États-Unis. Avec sept rangs équiprobables sans égalité, trois sont strictement sous la médiane (3/7). Ces fréquences décrivent la sensibilité du classement et ne donnent pas une probabilité de perte future.
+
+Le contrôle combinatoire complémentaire utilise les 28 paires de blocs possibles. Pour chaque paire, nous excluons les mois retenus et les treize mois de part et d’autre de l’estimation. Chaque intervalle de test non contigu commence en liquidités. Les [grilles canadienne](../results/tables/cpcv_sharpe_canada.csv) et [américaine](../results/tables/cpcv_sharpe_usa.csv) indiquent les moyennes des ratios définis par bloc. Les estimations peuvent utiliser des mois postérieurs aux blocs évalués. Ces résultats descriptifs n’entrent ni dans les prévisions chronologiques ni dans le calcul des 70 partitions.
+
+## 9. Portée des corrections et reproduction
+
+Les résultats sont calculés sur les fichiers conservés pour cette étude. Le délai de publication de deux mois, le taux de trésorerie nul et les coûts de 0,10 % sont des hypothèses. Le biais de survie et les révisions des indicateurs ne peuvent être éliminés à partir des seuls fichiers disponibles. La période de test a déjà été examinée lors des versions précédentes.
+
+Les fichiers publiés permettent de vérifier les résultats sans accès aux données brutes. Avec Python 3.12 et uv, ces commandes s’exécutent depuis la racine du dépôt.
 
 ```bash
-uv sync --locked --all-extras            # environnement verrouillé (Python 3.12, pandas 3, scikit-learn 1.9)
-uv run pytest                            # 21 tests : alignements, purge, portefeuille, contrôle, métriques
-uv run python scripts/fetch_data.py      # prix Yahoo ; déposer macro_data.csv (LCDMA) et Fred-MD.csv à la main
-uv run m2 run --country both             # protocole complet ; --fast pour un essai en 2 minutes
+uv sync --locked --all-extras
+uv run ruff check src tests scripts
+uv run pytest
+uv run python scripts/placebo.py
 uv run m2 figures --country both
-uv run python scripts/placebo.py         # test placebo (cibles mélangées) -> results/tables/placebo.csv
-uv run python scripts/make_dsr_figure.py # figure du Sharpe déflaté par modèle
 ```
 
-Les chiffres des tableaux ci-dessus viennent de `results/tables/walk_forward_canada.csv` et
-`results/tables/walk_forward_usa.csv`, le placebo de `results/tables/placebo.csv`, la PBO de
-`results/tables/pbo_canada.json` et `pbo_usa.json` ; aucun chiffre du README n'est retapé à la main.
+Les [tests hors ligne](../tests/test_published.py) reconstruisent 36 séries de 196 rendements, y compris les deux références de chaque pays. Les [tests du protocole](../tests/test_protocol.py) vérifient également les périodes d’apprentissage, les résultats du contrôle par prévision commune et les 70 partitions.
 
-## 6. Limites, avec leur statut
+Pour réestimer les modèles, il faut d’abord disposer des cours ajustés et des fichiers économiques. Les fichiers bruts de Yahoo Finance restent à usage personnel et ne sont pas redistribués.
 
-| Limite | Statut |
-|---|---|
-| Univers de titres survivants (les 50 titres actuels, pas ceux de l'époque) | reconnu ; hérité de la v1, un univers qui conserve la composition historique exigerait des listes historiques de constituants |
-| Pas de taille ni de fondamentaux par titre (prix seulement) | reconnu ; l'imputation propre de fondamentaux (Bryzgalova et al., 2025) est l'extension naturelle |
-| Millésime macro final (révisions non simulées) ; le décalage de publication, lui, est corrigé | reconnu ; millésimes ALFRED en extension |
-| Coûts fixes à 10 pb, sans impact de marché | modélisé ; paramètre `fee` |
-| Bloc macro américain en NIVEAUX non transformés : le `Fred-MD.csv` déposé n'a pas la ligne `tcode` que McCracken et Ng (2016) publient pour rendre chaque série stationnaire, et rien ne l'applique. Le bloc canadien (LCDMA) est transformé en amont : les deux pays ne reçoivent donc pas le même traitement, et l'écart Canada / États-Unis peut venir de là | mesuré ; 32 des 112 colonnes américaines ont une corrélation au temps supérieure à 0,9 en valeur absolue, contre 0 des 405 colonnes canadiennes. Correctif : redéposer le millésime officiel avec sa ligne `tcode` |
-| Embargo d'un mois : il coupe le chevauchement des CIBLES, pas celui des CARACTÉRISTIQUES | déclaré ; deux dates séparées de deux mois partagent encore dix mois d'historique de prix sur douze dans `mom_12_2` et `vol_12m`. Le couper exigerait un embargo de douze mois ; les chemins CPCV restent donc dépendants entre eux |
-| Variance entre essais mesurée sur des horizons inégaux (48 mois de validation pour la grille, 196 mois de test pour les familles) | mesuré et corrigé en parallèle ; la colonne `dsr_horizon_egal` remet la dispersion à l'horizon jugé (statut modélisé) : le seuil passe de 0,91 à 0,52 et le meilleur Sharpe déflaté de 0,007 à 0,195, sans changer le verdict |
-| Fréquence mensuelle, dérive intra-mois simplifiée | choix assumé, testé sans effet sur les conclusions en v1 |
+1. Télécharger les cours et les dates de séance avec `uv run python scripts/fetch_data.py`. Les fichiers déjà présents sont conservés.
+2. Déposer le fichier canadien mensuel équilibré et transformé `balanced_can_md.csv` sous `data/raw/macro_data.csv`. L’extrait de l’étude se termine en avril 2024. Le [site de la LCDMA](https://www.stevanovic.uqam.ca/DS_LCMD.html) diffuse des mises à jour. Des observations révisées peuvent entraîner des différences.
+3. Extraire `FRED-MD_2024m06.csv` de l’[archive de la Fed de Saint-Louis](https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/historical-vintages-of-fred-md-2015-01-to-2024-12.zip) et le déposer sous `data/raw/Fred-MD.csv`. Le lecteur accepte le fichier natif avec ses codes et l’extrait historique séparé par des points-virgules.
+4. Comparer au besoin les [empreintes des six fichiers](empreintes.sha256) avec `shasum -a 256 -c docs/empreintes.sha256`. Le fichier FRED-MD natif et l’extrait historique ont des présentations différentes. Nous avons vérifié l’égalité de leurs 126 séries après transformation.
+5. Lancer `make run` pour réestimer les deux variantes de chaque modèle, mettre à jour les résultats et redessiner les figures. La commande courte `uv run m2 run --country canada --fast` écrit ses résultats dans `results/essai/` et conserve les tableaux principaux.
+6. Pour compiler le [rapport](../rapport/rapport.pdf) à partir de sa [source](../rapport/rapport.typ), exécuter `typst compile --root . rapport/rapport.typ`.
 
-## 7. Références
-
-Gu, Kelly et Xiu (2020, RFS) ; Kelly, Malamud et Zhou (2024, JF) et la réponse de Nagel (2025) ;
-Jensen, Kelly, Malamud et Pedersen (2026, RFS) ; López de Prado (2018), Bailey et López de Prado (2014) ;
-Arian, Norouzi et Seco (2024, KBS) ; Goulet Coulombe et Göbel (2024) ; Bryzgalova, Lerner, Lettau et
-Pelger (2025, RFS). Données : Yahoo Finance (usage personnel), LCDMA (Fortin-Gagnon, Leroux, Stevanovic et
-Surprenant, 2022), FRED-MD (McCracken et Ng, 2016).
-
-Code MIT ; texte et figures CC BY 4.0. Guillaume Vaudescal, avec le dépôt frère
-[memoire-uqam-2024](https://github.com/Guilou001/04-memoire-uqam-2024) pour la version reproduite du mémoire.
+Une deuxième exécution dans un dossier distinct a retrouvé les 24 fichiers de prévisions et de résultats des deux pays, avant création des figures et du contrôle commun. Les nouveaux téléchargements des cours ajustés et les données économiques révisées peuvent différer des fichiers de l’étude.

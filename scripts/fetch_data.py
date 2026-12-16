@@ -5,8 +5,8 @@
   remplacent le doublon ENB.TO et le FNB XIU.TO de 2024).
 - LCDMA (Fortin-Gagnon, Leroux, Stevanovic et Surprenant, 2022) : déposer ``balanced_can_md.csv`` sous
   ``data/raw/macro_data.csv`` (https://www.stevanovic.uqam.ca/DS_LCMD.html).
-- FRED-MD (McCracken et Ng, 2016) : déposer le millésime mensuel sous ``data/raw/Fred-MD.csv``
-  (séparateur « ; », colonne ``sasdate``).
+- FRED-MD (McCracken et Ng, 2016) : déposer le fichier FRED-MD_2024m06.csv de la Fed de Saint-Louis sous
+  ``data/raw/Fred-MD.csv`` en conservant sa ligne Transform.
 """
 
 from __future__ import annotations

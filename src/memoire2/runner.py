@@ -1,17 +1,8 @@
-"""Le protocole complet, dans l'ordre, sans fuite :
+"""Estimation chronologique des portefeuilles et comparaison avec les prix seuls.
 
-1. Panel (date, titre) avec alignement temps réel (``panel.py``).
-2. Choix des hyperparamètres UNE FOIS, sur la fenêtre de validation 2004-2007 (entraînement 2000-2003),
-   puis gel : la période de test 2008-2024 ne sert jamais à choisir un réglage (la fuite de sélection de la
-   v1 disparaît).
-3. Évaluation walk-forward : réentraînement annuel sur fenêtre croissante, prédictions mensuelles,
-   portefeuilles nets de coûts (comparable au protocole du mémoire, en honnête).
-4. Évaluation CPCV : les mêmes configurations gelées jugées sur les chemins purgés, d'où la matrice
-   configurations x chemins qui donne la PBO ; le Sharpe déflaté corrige du nombre total d'essais
-   (grille de validation + familles).
-5. L'ensemble = moyenne des prédictions standardisées des familles retenues.
-
-Sorties : ``results/predictions_<pays>.parquet``, ``results/tables/*.csv``.
+Les paramètres sont choisis par erreur quadratique avant 2008 et gelés. Les modèles
+sont ensuite réestimés chaque année. Les divisions combinatoires restent un diagnostic
+distinct et ne servent ni à choisir les paramètres ni à construire les portefeuilles.
 """
 
 from __future__ import annotations
@@ -23,13 +14,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from threadpoolctl import threadpool_limits
 
 from memoire2 import metrics as mx
 from memoire2 import portfolio as pf
 from memoire2.data import read_prices_daily
 from memoire2.models import grid, model_zoo
 from memoire2.panel import build_panel, characteristics
-from memoire2.validation import contiguous_groups, cpcv_splits, walk_forward_splits
+from memoire2.validation import completed_months, contiguous_groups, cpcv_splits, walk_forward_splits
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW = ROOT / "data" / "raw"
@@ -51,29 +43,42 @@ def _fit_predict(pipe, panel: pd.DataFrame, train_dates, test_dates) -> pd.Serie
     return pd.Series(model.predict(test[x_cols]), index=test.index)
 
 
-def select_hyperparameters(panel: pd.DataFrame, verbose: bool = True) -> tuple[dict, list[float]]:
-    """Grilles évaluées sur 2004-2007 (entraînement 2000-2003) ; retourne les pipelines gelés et la liste
-    des Sharpe nets annualisés de CHAQUE essai de la grille sur la fenêtre de validation (un par essai) :
-    c'est la matière première de la variance entre essais exigée par le Sharpe déflaté."""
-    dates = _dates(panel)
-    train_dates = pd.DatetimeIndex(sorted(set(dates[dates < TRAIN_END])))
-    valid_dates = pd.DatetimeIndex(sorted(set(dates[(dates >= TRAIN_END) & (dates < VALID_END)])))
+def select_hyperparameters(
+    panel: pd.DataFrame, verbose: bool = True, *, records=None, fast=False
+) -> tuple[dict, list[float]]:
+    """Sélection sur les rendements entièrement connus avant le début du test."""
+    dates = _dates(panel).unique().sort_values()
+    train_dates = completed_months(dates, TRAIN_END)
+    valid_dates = completed_months(dates[dates >= TRAIN_END], VALID_END)
     zoo, grids = model_zoo(), grid()
     frozen, trial_sharpes = {}, []
     for name, pipe in zoo.items():
-        if pipe is None:
+        if pipe is None or (fast and name not in ("ridge", "hist_gb")):
             continue
         best_r2, best_params = -np.inf, {}
         for params in grids.get(name, [{}]):
             candidate = clone(pipe).set_params(**params)
             pred = _fit_predict(candidate, panel, train_dates, valid_dates)
             r2 = mx.r2_oos_gkx(panel.loc[pred.index, "target"].values, pred.values)
-            perf = pf.long_short_returns(pred.unstack("ticker"),
-                                         panel.loc[pred.index, "target"].unstack("ticker"), fee=FEE)
+            perf = pf.long_short_returns(
+                pred.unstack("ticker"), panel.loc[pred.index, "target"].unstack("ticker"), fee=FEE
+            )
             trial_sharpes.append(mx.sharpe_monthly(perf["net"]))
             if r2 > best_r2:
                 best_r2, best_params = r2, params
         frozen[name] = clone(pipe).set_params(**best_params)
+        if records is not None:
+            records.append(
+                {
+                    "model": name,
+                    "validation_r2": best_r2,
+                    "train_from": train_dates.min(),
+                    "train_to": train_dates.max(),
+                    "valid_from": valid_dates.min(),
+                    "valid_to": valid_dates.max(),
+                    "params": json.dumps(best_params, sort_keys=True),
+                }
+            )
         if verbose:
             print(f"  {name}: {best_params} (R2 validation {best_r2:.4f})")
     return frozen, trial_sharpes
@@ -87,27 +92,24 @@ def walk_forward_predictions(panel: pd.DataFrame, frozen: dict) -> pd.DataFrame:
         t0 = time.perf_counter()
         parts = [_fit_predict(pipe, panel, tr, te) for tr, te in splits]
         preds[name] = pd.concat(parts)
-        print(f"  {name}: walk-forward en {time.perf_counter() - t0:.0f} s")
+        print(f"  {name} : estimation chronologique en {time.perf_counter() - t0:.0f} s")
     out = pd.DataFrame(preds)
-    # ensemble : moyenne des prédictions standardisées par date (chaque modèle vote à poids égal)
-    z = out.groupby(level="date").transform(lambda s: (s - s.mean()) / (s.std() + 1e-12))
+    # Une prévision constante dans le mois contribue pour zéro au classement moyen.
+    group = out.groupby(level="date")
+    std = group.transform("std")
+    z = ((out - group.transform("mean")) / std.where(std > 1e-12)).fillna(0.0)
     out["ensemble"] = z.mean(axis=1)
     return out
 
 
-def cpcv_performance(panel: pd.DataFrame, frozen: dict, n_groups: int = 8, k_test: int = 2,
-                     embargo_months: int = 1) -> pd.DataFrame:
-    """Sharpe net par (configuration, BLOC de test disjoint) sur 2008-2024 : la matrice de la PBO.
+def cpcv_performance(
+    panel: pd.DataFrame, frozen: dict, n_groups: int = 8, k_test: int = 2, embargo_months: int = 13
+) -> pd.DataFrame:
+    """Moyenne des ratios par bloc, sur les combinaisons où ce bloc est écarté.
 
-    Les 28 chemins CPCV se chevauchent : avec deux blocs de test sur huit, chaque bloc est jugé
-    dans sept chemins. Découper ces 28 colonnes en deux moitiés, ce que fait la CSCV, met alors les
-    mêmes mois des deux côtés de la partition et effondre la PBO. La matrice rendue porte donc un
-    Sharpe par BLOC, moyenné sur les chemins où ce bloc est en test, ce qui rend les colonnes
-    disjointes dans le temps comme l'exige Bailey et al. (2017).
-
-    Approximation déclarée : le Sharpe d'un bloc est calculé sur les mois de ce bloc à l'intérieur
-    d'un chemin dont le test compte deux blocs non contigus ; le premier mois du second bloc porte
-    donc un coût de rotation de mise en place hérité du bloc précédent.
+    Pour limiter le recouvrement des historiques de prix, on écarte treize mois
+    de chaque côté des blocs de test. Les données futures rendent cet exercice
+    impropre à la mesure d’une performance en conditions réelles.
     """
     dates = _dates(panel)
     eval_panel = panel.loc[dates >= VALID_END]
@@ -124,107 +126,174 @@ def cpcv_performance(panel: pd.DataFrame, frozen: dict, n_groups: int = 8, k_tes
             net = pf.long_short_returns(wide_p, wide_r, fee=FEE)["net"]
             for g in sorted(set(blocs.loc[net.index])):
                 par_bloc[int(g)].append(mx.sharpe_monthly(net[blocs.loc[net.index] == g]))
-        sharpes = [float(np.nanmean(par_bloc[g])) if par_bloc[g] else float("nan")
-                   for g in range(n_groups)]
+        sharpes = [float(pd.Series(par_bloc[g]).mean()) for g in range(n_groups)]
         rows[name] = sharpes
-        print(f"  {name}: CPCV {len(splits)} chemins agrégés en {n_groups} blocs disjoints, "
-              f"Sharpe médian {np.nanmedian(sharpes):.2f}")
+        print(
+            f"  {name} : {len(splits)} paires de périodes regroupées en {n_groups} blocs disjoints, "
+            f"Sharpe médian {pd.Series(sharpes).median():.2f}"
+        )
     return pd.DataFrame(rows).T
 
 
-def run_country(country: str, raw_dir: Path = RAW, results_dir: Path = RESULTS, fast: bool = False) -> pd.DataFrame:
-    print(f"=== {country} : panel ===")
-    panel = build_panel(country, raw_dir)
-    n_dates = panel.index.get_level_values("date").nunique()
-    print(f"  {len(panel)} observations, {n_dates} dates, {panel.index.get_level_values('ticker').nunique()} titres")
-
-    print(f"=== {country} : hyperparamètres sur validation 2004-2007 (gelés ensuite) ===")
-    frozen, valid_sharpes = select_hyperparameters(panel)
-    if fast:
-        frozen = {k: v for k, v in frozen.items() if k in ("ridge", "hist_gb")}
-
-    print(f"=== {country} : walk-forward 2008-2024 ===")
+def _write_forecasts(panel, label, results_dir, fast):
+    records = []
+    frozen, _ = select_hyperparameters(panel, records=records, fast=fast)
     preds = walk_forward_predictions(panel, frozen)
-    results_dir.mkdir(parents=True, exist_ok=True)
     joined = preds.join(panel["target"])
-    joined.to_parquet(results_dir / f"predictions_{country}.parquet")
+    if not np.isfinite(joined.to_numpy()).all() or not joined.index.equals(panel.loc[_dates(panel) >= VALID_END].index):
+        raise ValueError("Les prévisions ne couvrent pas exactement les titres et mois attendus.")
+    pd.DataFrame(records).to_csv(results_dir / "tables" / f"validation_{label}.csv", index=False)
+    joined.to_parquet(results_dir / f"predictions_{label}.parquet")
+    return joined, frozen
 
-    realized = panel["target"].unstack("ticker")
-    perf_by_model = {name: pf.long_short_returns(preds[name].unstack("ticker"),
-                                                 realized.loc[preds.index.get_level_values("date").unique()],
-                                                 fee=FEE) for name in preds.columns}
-    # variance des Sharpe ENTRE les essais réellement menés : la grille de validation + les familles
-    # évaluées en test (Bailey et López de Prado, 2014 ; convertie en Sharpe par période, donc / racine
-    # de 12, l'unité du calcul du DSR)
-    trial_sharpes = valid_sharpes + [mx.sharpe_monthly(p["net"]) for p in perf_by_model.values()]
-    n_trials = len(trial_sharpes)
-    sr_var_monthly = float(np.nanvar(np.asarray(trial_sharpes, float) / np.sqrt(12), ddof=1))
-    # la barre à franchir, annualisée comme les Sharpe observés : elle est la même pour tous les
-    # modèles d'un pays, et c'est elle qui rend le DSR lisible (un DSR nul dit seulement « en dessous »,
-    # le seuil dit de combien)
-    sharpe_seuil = mx.expected_max_sharpe(n_trials, sr_var_monthly) * np.sqrt(12)
-    # les essais ne partagent pas le même horizon : les réglages de la grille sont jugés sur les mois
-    # de validation, les familles sur ceux du test. La variance d'un Sharpe estimé décroît en 1/T,
-    # donc les essais courts gonflent la dispersion et écrasent le DSR, dans le sens du verdict.
-    # On publie les deux : la mesure brute et la variante remise au même horizon (MODÉLISÉE).
-    n_valid = len(set(_dates(panel)[(_dates(panel) >= TRAIN_END) & (_dates(panel) < VALID_END)]))
-    n_test = len(next(iter(perf_by_model.values()))["net"])
-    sr_var_horizon = mx.variance_essais_a_l_horizon(sr_var_monthly, n_valid, n_test)
-    seuil_horizon = mx.expected_max_sharpe(n_trials, sr_var_horizon) * np.sqrt(12)
-    print(f"  DSR : {n_trials} essais ({len(valid_sharpes)} réglages sur {n_valid} mois de validation "
-          f"+ {len(perf_by_model)} familles sur {n_test} mois de test), variance mensuelle mesurée "
-          f"entre essais {sr_var_monthly:.5f}, seuil de Sharpe annualisé {sharpe_seuil:.3f} ; "
-          f"à horizon égal (modélisé) variance {sr_var_horizon:.5f}, seuil {seuil_horizon:.3f}")
-    perf_rows = []
-    for name, perf in perf_by_model.items():
-        r2 = mx.r2_oos_gkx(joined["target"].values, joined[name].values) if name != "ensemble" else np.nan
-        net = perf["net"]
-        perf_rows.append({
-            "model": name, "r2_oos": r2,
-            "cagr_net": mx.cagr_monthly(net), "sharpe_net": mx.sharpe_monthly(net),
-            "sharpe_brut": mx.sharpe_monthly(perf["gross"]), "max_drawdown": mx.max_drawdown(net),
-            "turnover_mensuel": float(perf["turnover"].mean()), "t_newey_west": mx.newey_west_tstat(net),
-            "dsr": mx.deflated_sharpe(mx.sharpe_monthly(net), n_trials=n_trials,
-                                      n_obs=len(net), skew=float(net.skew()), kurt=float(net.kurt() + 3),
-                                      sr_variance_across_trials=sr_var_monthly),
-            "sharpe_seuil_dsr": sharpe_seuil, "n_essais_dsr": n_trials,
-            # variante à horizon égal, statut MODÉLISÉ (voir metrics.variance_essais_a_l_horizon)
-            "dsr_horizon_egal": mx.deflated_sharpe(mx.sharpe_monthly(net), n_trials=n_trials,
-                                                   n_obs=len(net), skew=float(net.skew()),
-                                                   kurt=float(net.kurt() + 3),
-                                                   sr_variance_across_trials=sr_var_horizon),
-            "sharpe_seuil_horizon_egal": seuil_horizon,
-            # un Sharpe calculé sur seize ans dont douze mois seulement portent une position mesure
-            # surtout la durée de l'inaction : le compte des mois actifs est publié à côté
-            "mois_actifs": int((perf["n_long"] > 0).sum()), "mois_total": len(net),
-        })
-    # les deux repères sans apprentissage ; le contrôle se classe sur les valeurs BRUTES recalculées
-    # depuis les prix (les colonnes du panel sont des rangs, voir portfolio.momentum_vol_benchmark)
-    raw_chars = characteristics(read_prices_daily(country, raw_dir))
-    naive = pf.momentum_vol_benchmark(panel.loc[_dates(panel) >= VALID_END],
-                                      raw_chars["mom_12_2"], raw_chars["vol_12m"], fee=FEE)
-    perf_rows.append({"model": "controle_momentum_vol (Nagel)", "cagr_net": mx.cagr_monthly(naive["net"]),
-                      "sharpe_net": mx.sharpe_monthly(naive["net"]), "max_drawdown": mx.max_drawdown(naive["net"]),
-                      "turnover_mensuel": float(naive["turnover"].mean()),
-                      "t_newey_west": mx.newey_west_tstat(naive["net"])})
-    ew = realized.loc[realized.index >= VALID_END].mean(axis=1)
-    perf_rows.append({"model": "equipondere_long_only", "cagr_net": mx.cagr_monthly(ew),
-                      "sharpe_net": mx.sharpe_monthly(ew), "max_drawdown": mx.max_drawdown(ew)})
 
-    table = pd.DataFrame(perf_rows).set_index("model")
-    (results_dir / "tables").mkdir(exist_ok=True)
-    table.to_csv(results_dir / "tables" / f"walk_forward_{country}.csv")
-    print(table.round(3).to_string())
+def _strategies(joined):
+    realized = joined["target"].unstack("ticker")
+    return {
+        name: pf.long_short_returns(joined[name].unstack("ticker"), realized, fee=FEE)
+        for name in joined
+        if name != "target"
+    }
 
-    if not fast:
-        print(f"=== {country} : CPCV et PBO ===")
-        matrix = cpcv_performance(panel, frozen)
-        matrix.to_csv(results_dir / "tables" / f"cpcv_sharpe_{country}.csv")
-        pbo = mx.pbo_cscv(matrix)
-        nul = mx.niveau_nul_pbo(len(matrix))
-        (results_dir / "tables" / f"pbo_{country}.json").write_text(
-            json.dumps({"pbo": pbo, "n_configs": len(matrix), "n_blocs_disjoints": matrix.shape[1],
-                        "niveau_nul_h0": nul}, indent=1))
-        print(f"  PBO ({len(matrix)} configurations x {matrix.shape[1]} blocs disjoints) : "
-              f"{pbo:.2f} ; repère sous H0 : {nul:.2f}")
+
+def _metrics(name, perf, joined):
+    net = perf["net"]
+    row = {
+        "model": name,
+        "cagr_net": mx.cagr_monthly(net),
+        "cagr_brut": mx.cagr_monthly(perf["gross"]),
+        "sharpe_net": mx.sharpe_monthly(net),
+        "sharpe_brut": mx.sharpe_monthly(perf["gross"]),
+        "max_drawdown": mx.max_drawdown(net),
+        "turnover_mensuel": float(perf["turnover"].mean()),
+        "t_newey_west": mx.newey_west_tstat(net),
+        "mois_actifs": int((perf["n_long"] > 0).sum()),
+        "mois_total": len(net),
+    }
+    if name in joined.columns:
+        if name != "ensemble":
+            row["r2_oos"] = mx.r2_oos_gkx(joined["target"], joined[name])
+        ranks = joined[name].unstack().rank(axis=1)
+        actual = joined["target"].unstack().rank(axis=1)
+        rho = ranks.corrwith(actual, axis=1)
+        row["spearman_actif"] = rho.mean()
+    return row
+
+
+def _selection_statistics(frame, returns, country, table_dir):
+    """Diagnostic de sélection entre les stratégies du test, toutes sur le même historique."""
+    # Une stratégie sans positions sur une moitié des blocs n’a pas de
+    # ratio comparable sur cette partition. Garder le même ensemble pour
+    # toutes les partitions, sans imputer un ratio de zéro aux périodes vides.
+    eligible = mx.comparable_candidates(returns)
+    excluded = sorted(set(returns.columns) - set(eligible))
+    returns = returns.loc[:, eligible]
+    n = len(returns.columns)
+    if n < 2:
+        raise ValueError("Il faut au moins deux stratégies comparables.")
+    sr = returns.apply(mx.sharpe_monthly)
+    variance = float((sr / np.sqrt(12)).var(ddof=1))
+    threshold = mx.expected_max_sharpe(n, variance) * np.sqrt(12)
+    for name, net in returns.items():
+        frame.loc[name, "dsr"] = mx.deflated_sharpe(
+            sr[name],
+            n_trials=n,
+            n_obs=len(net),
+            skew=float(net.skew()),
+            kurt=float(net.kurt() + 3),
+            sr_variance_across_trials=variance,
+        )
+        frame.loc[name, "sharpe_seuil_dsr"] = threshold
+        frame.loc[name, "n_essais_dsr"] = n
+    # Le choix sur quatre blocs et le classement sur les quatre autres se font
+    # à partir des rendements mensuels concaténés, sans moyenner des ratios.
+    partitions = mx.selection_partitions(returns)
+    partitions.to_csv(table_dir / f"partitions_{country}.csv", index=False)
+    summary = {
+        "exclus": excluded,
+        "pbo": float(partitions["below_median"].mean()),
+        "n_configs": n,
+        "n_blocs_disjoints": 8,
+        "n_partitions": len(partitions),
+        "niveau_nul_h0": mx.niveau_nul_pbo(n),
+    }
+    (table_dir / f"pbo_{country}.json").write_text(json.dumps(summary, indent=2) + "\n")
+
+
+def summarize(country, panel, raw_dir, results_dir):
+    """Rapports à partir des prévisions enregistrées, sans réestimer les modèles."""
+    table_dir = results_dir / "tables"
+    joined = pd.read_parquet(results_dir / f"predictions_{country}.parquet")
+    prices = pd.read_parquet(results_dir / f"predictions_prix_{country}.parquet")
+    pd.testing.assert_series_equal(prices.target, joined.target)
+    perf = _strategies(joined)
+    controls = _strategies(prices)
+    net = pd.DataFrame({name: x["net"] for name, x in perf.items()})
+    dates = net.index
+    if not dates.equals(pd.date_range(VALID_END, dates.max(), freq="MS")):
+        raise ValueError("Un mois manque dans le test chronologique.")
+    realized = joined["target"].unstack("ticker")
+    raw = read_prices_daily(country, raw_dir)
+    chars = characteristics(raw)
+    score = chars["mom_12_2"] / chars["vol_12m"].where(chars["vol_12m"] > 0)
+    score.loc[dates, realized.columns].to_csv(table_dir / f"momentum_{country}.csv", index_label="date")
+    perf["controle_momentum_vol"] = pf.momentum_vol_benchmark(
+        panel.loc[joined.index], chars["mom_12_2"], chars["vol_12m"], fee=FEE
+    )
+    perf["equipondere_long_only"] = pf.equal_weight_returns(realized, fee=FEE)
+    sessions = raw.index.to_series().resample("MS").first()
+    calendar = pd.DataFrame({"achat": sessions.reindex(dates), "fin": sessions.shift(-1).reindex(dates)})
+    if calendar.isna().any().any():
+        raise ValueError("Le dernier rendement n’est pas encore observable.")
+    calendar.to_csv(table_dir / f"calendrier_{country}.csv", index_label="date")
+    details = []
+    for group, data in [("macro", perf), ("prix", controls)]:
+        for model, monthly in data.items():
+            details.append(monthly.assign(model=model, variables=group if model in controls else "reference"))
+    pd.concat(details).to_csv(table_dir / f"mensuel_{country}.csv", index_label="date")
+    table = pd.DataFrame([_metrics(name, x, joined) for name, x in perf.items()]).set_index("model")
+    _selection_statistics(table, net, country, table_dir)
+    table.to_csv(table_dir / f"walk_forward_{country}.csv")
+    pairs = []
+    for name, monthly in controls.items():
+        baseline = _metrics(name, monthly, prices)
+        diff = perf[name]["net"] - monthly["net"]
+        row = {
+            "model": name,
+            "cagr_prix": baseline["cagr_net"],
+            "cagr_macro": table.loc[name, "cagr_net"],
+            "moyenne_ecart_net": diff.mean(),
+            "t_ecart_net": mx.newey_west_tstat(diff),
+            "spearman_prix": baseline["spearman_actif"],
+            "spearman_macro": table.loc[name, "spearman_actif"],
+        }
+        if name != "ensemble":
+            gain = (prices.target - prices[name]) ** 2 - (joined.target - joined[name]) ** 2
+            row.update(
+                r2_prix=baseline["r2_oos"],
+                r2_macro=table.loc[name, "r2_oos"],
+                t_reduction_erreur=mx.newey_west_tstat(gain.groupby(level="date").mean()),
+            )
+        pairs.append(row)
+    pd.DataFrame(pairs).to_csv(table_dir / f"comparaison_macro_{country}.csv", index=False)
+    return table
+
+
+def run_country(country: str, raw_dir: Path = RAW, results_dir: Path = RESULTS, fast: bool = False) -> pd.DataFrame:
+    if country not in ("canada", "usa"):
+        raise ValueError("Pays inconnu.")
+    if fast:
+        results_dir = results_dir / "essai"
+    (results_dir / "tables").mkdir(parents=True, exist_ok=True)
+    with threadpool_limits(limits=1):
+        panel = build_panel(country, raw_dir)
+        print(country, panel.shape, _dates(panel).min(), _dates(panel).max())
+        _, frozen = _write_forecasts(panel, country, results_dir, fast)
+        prices = panel.drop(columns=[c for c in panel if c.startswith("m_")])
+        _write_forecasts(prices, f"prix_{country}", results_dir, fast)
+        table = summarize(country, panel, raw_dir, results_dir)
+        print(table.round(4).to_string())
+        if not fast:
+            matrix = cpcv_performance(panel, frozen)
+            matrix.to_csv(results_dir / "tables" / f"cpcv_sharpe_{country}.csv")
     return table

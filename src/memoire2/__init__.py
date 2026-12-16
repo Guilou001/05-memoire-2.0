@@ -1,1 +1,1 @@
-"""Mémoire 2.0 : évaluation empirique d'actifs canadiens, refaite selon l'état de l'art 2026."""
+"""Prévision mensuelle des rendements canadiens et américains en pseudo-temps réel."""

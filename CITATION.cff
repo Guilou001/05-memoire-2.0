@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "Si vous utilisez les programmes ou les résultats de cette étude, veuillez citer ce dépôt."
+title: "Mémoire 2.0. L’apport des données macroéconomiques à la prévision des rendements boursiers"
+type: software
+authors:
+  - family-names: Vaudescal
+    given-names: Guillaume
+date-released: 2026-12-16
+license: MIT
+repository-code: "https://github.com/Guilou001/05-memoire-2.0"
+references:
+  - type: thesis
+    title: "Évaluation empirique d’actifs canadiens par l’apprentissage automatique"
+    authors:
+      - family-names: Vaudescal
+        given-names: Guillaume
+    institution:
+      name: Université du Québec à Montréal
+    year: 2024
+    url: "https://github.com/Guilou001/04-memoire-uqam-2024/blob/main/reports/Vaudescal_2024_memoire_UQAM.pdf"

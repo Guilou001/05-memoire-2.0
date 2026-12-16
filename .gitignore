@@ -12,3 +12,4 @@ data/raw/*
 !data/raw/.gitkeep
 data/panel/
 logs/
+results/essai/

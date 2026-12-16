@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 [project]
 name = "memoire2"
 version = "0.1.0"
-description = "Mémoire 2.0 : la question du mémoire (UQAM, 2024) refaite selon l'état de l'art 2026 : alignement temps réel, validation croisée purgée combinatoire, coûts, Sharpe déflaté, caractéristiques par titre."
+description = "Mémoire 2.0 : prévision mensuelle des rendements au Canada et aux États-Unis, comparaison avec les prix seuls et portefeuilles après frais."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Guillaume Vaudescal" }]

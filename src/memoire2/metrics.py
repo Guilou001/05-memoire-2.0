@@ -17,18 +17,23 @@ from scipy import stats
 def r2_oos_gkx(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     """R² hors échantillon contre la prévision nulle (Gu, Kelly et Xiu, 2020) : 1 - SSE / somme(y²)."""
     y_true, y_pred = np.asarray(y_true, float), np.asarray(y_pred, float)
-    return float(1.0 - np.sum((y_true - y_pred) ** 2) / np.sum(y_true**2))
+    if y_true.shape != y_pred.shape:
+        raise ValueError("Prévisions et rendements doivent avoir la même dimension.")
+    denom = np.sum(y_true**2)
+    return float(1.0 - np.sum((y_true - y_pred) ** 2) / denom) if denom else float("nan")
 
 
 def sharpe_monthly(returns: pd.Series) -> float:
     r = returns.dropna()
-    if len(r) < 2 or r.std() == 0:
+    if len(r) < 2 or r.nunique() < 2:
         return float("nan")
     return float(r.mean() / r.std() * np.sqrt(12))
 
 
 def cagr_monthly(returns: pd.Series) -> float:
     r = returns.dropna()
+    if r.empty or (r <= -1).any():
+        return float("nan")
     total = float((1 + r).prod())
     if total <= 0:
         return float("nan")
@@ -37,7 +42,7 @@ def cagr_monthly(returns: pd.Series) -> float:
 
 def max_drawdown(returns: pd.Series) -> float:
     wealth = (1 + returns.dropna()).cumprod()
-    return float((wealth / wealth.cummax() - 1).min())
+    return float((wealth / wealth.cummax().clip(lower=1.0) - 1).min())
 
 
 def newey_west_tstat(returns: pd.Series, lags: int = 6) -> float:
@@ -45,6 +50,8 @@ def newey_west_tstat(returns: pd.Series, lags: int = 6) -> float:
     import statsmodels.api as sm
 
     r = returns.dropna().values
+    if len(r) < 2 or np.ptp(r) == 0:
+        return float("nan")
     model = sm.OLS(r, np.ones_like(r)).fit(cov_type="HAC", cov_kwds={"maxlags": lags})
     return float(model.tvalues[0])
 
@@ -58,11 +65,15 @@ def expected_max_sharpe(n_trials: int, sr_variance_across_trials: float) -> floa
     et de la dispersion des Sharpe ENTRE ces essais : il ignore le Sharpe observé, ce qui en fait
     la barre à franchir plutôt qu'une mesure de la stratégie.
     """
-    if sr_variance_across_trials is None or not np.isfinite(sr_variance_across_trials) \
-            or sr_variance_across_trials <= 0:
+    if (
+        sr_variance_across_trials is None
+        or not np.isfinite(sr_variance_across_trials)
+        or sr_variance_across_trials <= 0
+    ):
         raise ValueError(
             "sr_variance_across_trials doit être la variance, strictement positive, des ratios de Sharpe "
-            "mesurés sur les essais réellement menés (par période, pas annualisés)")
+            "mesurés sur les essais réellement menés (par période, pas annualisés)"
+        )
     if n_trials < 1:
         raise ValueError("n_trials doit valoir au moins 1")
     if n_trials == 1:
@@ -71,28 +82,15 @@ def expected_max_sharpe(n_trials: int, sr_variance_across_trials: float) -> floa
         # renvoyait -inf, donc une probabilité de 1,0 pour n'importe quel Sharpe, même négatif.
         return 0.0
     emc = 0.5772156649015329
-    z_max = ((1 - emc) * stats.norm.ppf(1 - 1.0 / n_trials)
-             + emc * stats.norm.ppf(1 - 1.0 / (n_trials * np.e)))
+    z_max = (1 - emc) * stats.norm.ppf(1 - 1.0 / n_trials) + emc * stats.norm.ppf(1 - 1.0 / (n_trials * np.e))
     return float(np.sqrt(sr_variance_across_trials) * z_max)
 
 
 def variance_essais_a_l_horizon(var_essais: float, n_obs_essais: int, n_obs_cible: int) -> float:
-    """Ramène la variance des Sharpe ENTRE essais de l'horizon des essais à celui du Sharpe jugé.
+    """Ancienne approximation de la variance à horizon égal, conservée pour comparaison.
 
-    Bailey et López de Prado (2014) supposent des essais mesurés sur la même longueur que le Sharpe
-    candidat. Ce n'est pas le cas ici : les réglages de la grille sont jugés sur les 48 mois de
-    validation, les familles sur les 196 mois de test. Comme la variance d'échantillonnage d'un
-    Sharpe par période vaut environ 1/T, les essais courts gonflent la dispersion, donc le seuil
-    SR0, donc écrasent le Sharpe déflaté : le biais joue en faveur du verdict « rien ne survit »,
-    ce qui interdit de le laisser silencieux.
-
-    On sépare donc la dispersion VRAIE entre essais de l'erreur d'estimation, var_observée =
-    var_vraie + 1/T_essais, avant de remettre le tout à l'horizon jugé :
-    var_cible = max(var_observée - 1/T_essais, 0) + 1/T_cible.
-
-    Statut : MODÉLISÉ. L'hypothèse est que les essais partagent une même dispersion vraie et que
-    l'erreur d'estimation d'un Sharpe par période vaut 1/T (approximation gaussienne, Lo 2002).
-    Le calcul exact demanderait de rejouer chaque réglage de la grille sur la fenêtre de test.
+    Elle retranche 1/T à la variance d’origine et ajoute 1/T à l’horizon cible.
+    Le protocole révisé mesure directement la dispersion sur les mêmes mois.
     """
     if n_obs_essais < 2 or n_obs_cible < 2:
         raise ValueError("les deux horizons doivent compter au moins deux périodes")
@@ -100,8 +98,9 @@ def variance_essais_a_l_horizon(var_essais: float, n_obs_essais: int, n_obs_cibl
     return var_vraie + 1.0 / n_obs_cible
 
 
-def deflated_sharpe(observed_sr_annual: float, n_trials: int, n_obs: int,
-                    skew: float, kurt: float, sr_variance_across_trials: float) -> float:
+def deflated_sharpe(
+    observed_sr_annual: float, n_trials: int, n_obs: int, skew: float, kurt: float, sr_variance_across_trials: float
+) -> float:
     """Probabilité que le Sharpe observé dépasse le meilleur Sharpe attendu sous H0 après n_trials essais.
 
     ``observed_sr_annual`` est annualisé (racine de 12) ; le calcul se fait en Sharpe par période.
@@ -134,24 +133,11 @@ def niveau_nul_pbo(n_configs: int) -> float:
 
 
 def pbo_cscv(performance: pd.DataFrame, n_partitions: int = 500, seed: int = 123) -> float:
-    """Probabilité de suroptimisation par CSCV : ``performance`` = configurations x blocs DISJOINTS.
+    """Approximation historique sur une matrice de scores de blocs.
 
-    Pour chaque partition des blocs en deux moitiés égales (en échantillon / hors échantillon), on
-    retient la meilleure configuration de la moitié IS et on regarde son rang relatif dans la moitié
-    OOS ; PBO = part des partitions où ce rang tombe sous la médiane.
-
-    Les colonnes doivent être DISJOINTES dans le temps. Les alimenter avec les 28 chemins CPCV, qui
-    se chevauchent (chaque bloc est testé dans 7 chemins sur 28), met les mêmes mois des deux côtés
-    de chaque partition et effondre la PBO vers zéro : mesuré à 0,11 sur du bruit pur contre 0,62
-    avec des blocs disjoints (contre-vérification du 2026-08-29). ``cpcv_performance`` rend donc un
-    Sharpe par bloc disjoint, et non un Sharpe par chemin.
-
-    Le rang relatif suit Bailey et al. (2017) : (j + 1) / (n + 1) où j est le nombre de
-    configurations strictement battues. Le repère sous H0 se lit avec ``niveau_nul_pbo``.
-
-    Bailey et al. énumèrent toutes les partitions équilibrées ; on en tire ``n_partitions`` au
-    hasard, une permutation par tirage, avec une graine fixée : chaque bloc a la même chance d'être
-    de chaque côté et le résultat est reproductible.
+    Cette fonction sert aux tests de la version antérieure. Le protocole révisé
+    emploie selection_partitions, qui recalcule les ratios sur les rendements
+    mensuels de chacune des 70 partitions.
     """
     n = performance.shape[1]
     half = n // 2
@@ -169,3 +155,56 @@ def pbo_cscv(performance: pd.DataFrame, n_partitions: int = 500, seed: int = 123
         if (battues + 1.0) / (n_configs + 1.0) < 0.5:
             below_median += 1
     return float(below_median / n_partitions)
+
+
+def comparable_candidates(returns: pd.DataFrame, n_groups: int = 8) -> list[str]:
+    """Conserve les candidats dont le ratio existe dans chacune des moitiés de la CSCV."""
+    from itertools import combinations
+
+    from memoire2.validation import contiguous_groups
+
+    if not np.isfinite(returns.to_numpy()).all():
+        raise ValueError("Les rendements doivent être complets.")
+    groups = contiguous_groups(returns.index, n_groups)
+    eligible = pd.Series(True, index=returns.columns)
+    for choice in combinations(range(n_groups), n_groups // 2):
+        eligible &= returns.loc[groups.isin(choice)].nunique() > 1
+    return list(eligible.index[eligible])
+
+
+def selection_partitions(returns: pd.DataFrame, n_groups: int = 8) -> pd.DataFrame:
+    """CSCV sur les séries chronologiques nettes, avec toutes les partitions équilibrées."""
+    from itertools import combinations
+
+    from memoire2.validation import contiguous_groups
+
+    if (
+        not returns.index.is_monotonic_increasing
+        or not returns.index.is_unique
+        or n_groups % 2
+        or n_groups < 2
+        or len(returns) < 2 * n_groups
+        or returns.shape[1] < 2
+        or not np.isfinite(returns.to_numpy()).all()
+    ):
+        raise ValueError("Il faut des dates distinctes, des blocs équilibrés et des rendements complets.")
+    groups = contiguous_groups(returns.index, n_groups)
+    rows = []
+    for choice in combinations(range(n_groups), n_groups // 2):
+        mask = groups.isin(choice)
+        left = returns.loc[mask].apply(sharpe_monthly)
+        right = returns.loc[~mask].apply(sharpe_monthly)
+        if left.isna().any() or right.isna().any():
+            raise ValueError("Un ratio de Sharpe est indéfini sur au moins une partition.")
+        winners = left.index[left == left.max()]
+        ranks = right.rank(method="average") / (len(right) + 1)
+        rows.append(
+            {
+                "blocks": ",".join(str(i + 1) for i in choice),
+                "winners": "|".join(sorted(winners)),
+                "n_train": int(mask.sum()),
+                "n_test": int((~mask).sum()),
+                "below_median": (ranks.loc[winners] < 0.5).mean(),
+            }
+        )
+    return pd.DataFrame(rows)

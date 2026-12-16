@@ -1,6 +1,10 @@
 {
- "pbo": 0.086,
- "n_configs": 7,
- "n_blocs_disjoints": 8,
- "niveau_nul_h0": 0.42857142857142855
+  "exclus": [
+    "elastic_net"
+  ],
+  "pbo": 0.5428571428571428,
+  "n_configs": 7,
+  "n_blocs_disjoints": 8,
+  "n_partitions": 70,
+  "niveau_nul_h0": 0.42857142857142855
 }
