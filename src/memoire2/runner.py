@@ -8,18 +8,21 @@ distinct et ne servent ni à choisir les paramètres ni à construire les portef
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
+from sklearn.pipeline import Pipeline
 from threadpoolctl import threadpool_limits
 
 from memoire2 import metrics as mx
 from memoire2 import portfolio as pf
 from memoire2.data import read_prices_daily
-from memoire2.models import grid, model_zoo
+from memoire2.models import MacroFactorDesign, grid, model_zoo
 from memoire2.panel import build_panel, characteristics
 from memoire2.validation import completed_months, contiguous_groups, cpcv_splits, walk_forward_splits
 
@@ -35,12 +38,41 @@ def _dates(panel: pd.DataFrame) -> pd.DatetimeIndex:
     return panel.index.get_level_values("date")
 
 
-def _fit_predict(pipe, panel: pd.DataFrame, train_dates, test_dates) -> pd.Series:
-    train = panel.loc[_dates(panel).isin(train_dates)]
-    test = panel.loc[_dates(panel).isin(test_dates)]
-    x_cols = [c for c in panel.columns if c != "target"]
-    model = clone(pipe).fit(train[x_cols], train["target"].values)
-    return pd.Series(model.predict(test[x_cols]), index=test.index)
+class _Fold:
+    """Un seul échantillon d’apprentissage et un seul échantillon de prévision.
+
+    Les modèles qui demandent les mêmes composantes partagent les matrices du pli
+    courant. Une nouvelle paire de périodes impose une nouvelle estimation.
+    """
+
+    def __init__(self, panel: pd.DataFrame, train_dates, test_dates):
+        dates = _dates(panel)
+        train = panel.loc[dates.isin(train_dates)]
+        test = panel.loc[dates.isin(test_dates)]
+        cols = [c for c in panel.columns if c != "target"]
+        self.train, self.test = train[cols], test[cols]
+        self.target = train["target"].values
+        self._matrices = {}
+
+    def predict(self, pipe) -> pd.Series:
+        model = clone(pipe)
+        train, test = self.train, self.test
+        if isinstance(model, Pipeline) and type(model[0]) is MacroFactorDesign:
+            design = model[0]
+            key = tuple(sorted(design.get_params().items()))
+            if key not in self._matrices:
+                fitted = design.fit_transform(train, self.target)
+                projected = design.transform(test)
+                fitted.flags.writeable = projected.flags.writeable = False
+                self._matrices[key] = (fitted, projected)
+            train, test = self._matrices[key]
+            model = model[1:]
+        model.fit(train, self.target)
+        # Les arbres sont indépendants à l’estimation. Additionner ensuite leurs
+        # prévisions dans l’ordre des arbres fixe les arrondis, même en cas d’égalité.
+        if isinstance(model, Pipeline) and isinstance(model[-1], (RandomForestRegressor, ExtraTreesRegressor)):
+            model[-1].set_params(n_jobs=1)
+        return pd.Series(model.predict(test), index=self.test.index)
 
 
 def select_hyperparameters(
@@ -51,6 +83,12 @@ def select_hyperparameters(
     train_dates = completed_months(dates, TRAIN_END)
     valid_dates = completed_months(dates[dates >= TRAIN_END], VALID_END)
     zoo, grids = model_zoo(), grid()
+    # -1 utilise les processeurs disponibles selon joblib. Les bibliothèques
+    # d’algèbre linéaire restent limitées à un fil dans run_country.
+    jobs = int(os.environ.get("M2_TREE_JOBS", "-1"))
+    for name in ("random_forest", "extra_trees"):
+        zoo[name].set_params(est__n_jobs=jobs)
+    fold = _Fold(panel, train_dates, valid_dates)
     frozen, trial_sharpes = {}, []
     for name, pipe in zoo.items():
         if pipe is None or (fast and name not in ("ridge", "hist_gb")):
@@ -58,7 +96,7 @@ def select_hyperparameters(
         best_r2, best_params = -np.inf, {}
         for params in grids.get(name, [{}]):
             candidate = clone(pipe).set_params(**params)
-            pred = _fit_predict(candidate, panel, train_dates, valid_dates)
+            pred = fold.predict(candidate)
             r2 = mx.r2_oos_gkx(panel.loc[pred.index, "target"].values, pred.values)
             perf = pf.long_short_returns(
                 pred.unstack("ticker"), panel.loc[pred.index, "target"].unstack("ticker"), fee=FEE
@@ -87,13 +125,14 @@ def select_hyperparameters(
 def walk_forward_predictions(panel: pd.DataFrame, frozen: dict) -> pd.DataFrame:
     """Prédictions hors échantillon 2008-2024, réentraînement annuel, une colonne par modèle + ensemble."""
     splits = walk_forward_splits(_dates(panel), first_test=VALID_END, step_months=12)
-    preds = {}
-    for name, pipe in frozen.items():
+    predictions = {name: [] for name in frozen}
+    for tr, te in splits:
         t0 = time.perf_counter()
-        parts = [_fit_predict(pipe, panel, tr, te) for tr, te in splits]
-        preds[name] = pd.concat(parts)
-        print(f"  {name} : estimation chronologique en {time.perf_counter() - t0:.0f} s")
-    out = pd.DataFrame(preds)
+        fold = _Fold(panel, tr, te)
+        for name, pipe in frozen.items():
+            predictions[name].append(fold.predict(pipe))
+        print(f"  {te[0].year} : estimation des {len(frozen)} modèles en {time.perf_counter() - t0:.2f} s")
+    out = pd.DataFrame({name: pd.concat(parts) for name, parts in predictions.items()})
     # Une prévision constante dans le mois contribue pour zéro au classement moyen.
     group = out.groupby(level="date")
     std = group.transform("std")
@@ -116,17 +155,19 @@ def cpcv_performance(
     eval_dates = pd.DatetimeIndex(sorted(set(_dates(eval_panel))))
     blocs = contiguous_groups(eval_dates, n_groups)
     splits = cpcv_splits(eval_dates, n_groups, k_test, embargo_months)
-    rows = {}
-    for name, pipe in frozen.items():
-        par_bloc: dict[int, list[float]] = {g: [] for g in range(n_groups)}
-        for tr, te in splits:
-            pred = _fit_predict(pipe, eval_panel, tr, te)
-            wide_p = pred.unstack("ticker")
-            wide_r = eval_panel.loc[pred.index, "target"].unstack("ticker")
+    ratios = {name: [[] for _ in range(n_groups)] for name in frozen}
+    for tr, te in splits:
+        fold = _Fold(eval_panel, tr, te)
+        wide_r = eval_panel.loc[fold.test.index, "target"].unstack("ticker")
+        groups = blocs.loc[wide_r.index]
+        for name, pipe in frozen.items():
+            wide_p = fold.predict(pipe).unstack("ticker")
             net = pf.long_short_returns(wide_p, wide_r, fee=FEE)["net"]
-            for g in sorted(set(blocs.loc[net.index])):
-                par_bloc[int(g)].append(mx.sharpe_monthly(net[blocs.loc[net.index] == g]))
-        sharpes = [float(pd.Series(par_bloc[g]).mean()) for g in range(n_groups)]
+            for g in groups.unique():
+                ratios[name][int(g)].append(mx.sharpe_monthly(net[groups == g]))
+    rows = {}
+    for name, par_bloc in ratios.items():
+        sharpes = [float(pd.Series(group).mean()) for group in par_bloc]
         rows[name] = sharpes
         print(
             f"  {name} : {len(splits)} paires de périodes regroupées en {n_groups} blocs disjoints, "

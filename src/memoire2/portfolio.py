@@ -21,25 +21,41 @@ def quantile_weights(pred_row: pd.Series, quantile: float = 0.2) -> pd.Series:
     figure des deux côtés, les ordres opposés se compensent sans accroître les autres
     positions. Un classement constant conduit donc à des poids tous nuls.
     """
+    values = pred_row.to_numpy(dtype=float, na_value=np.nan)
+    return pd.Series(_quantile_matrix(values[None, :], quantile)[0], index=pred_row.index)
+
+
+def _quantile_matrix(scores: np.ndarray, quantile: float) -> np.ndarray:
+    """Classe les titres en une opération NumPy, sans mêler les dates entre elles."""
     if not 0 < quantile <= 0.5:
         raise ValueError("La fraction à retenir doit être supérieure à zéro et ne pas dépasser 50 %.")
-    scores = pred_row.to_numpy(dtype=float, na_value=np.nan)
-    valid = scores[np.isfinite(scores)]
-    if len(valid) < 2 or valid.max() == valid.min():
-        return pd.Series(0.0, index=pred_row.index)
+    valid = np.isfinite(scores)
+    count = valid.sum(axis=1)
+    active = count >= 2
+    weights = np.zeros_like(scores, dtype=float)
+    if not active.any():
+        return weights
 
-    n = min(max(round(len(valid) * quantile), 1), len(valid) // 2)
-    ranked = np.sort(valid)
+    # Les scores absents suivent les scores admissibles. Les seuils de chaque mois
+    # dépendent uniquement du nombre de titres disponibles ce mois-là.
+    size = count[active]
+    n = np.clip(np.rint(size * quantile).astype(int), 1, size // 2)
+    available = valid[active]
+    x = np.where(available, scores[active], np.inf)
+    ordered = np.sort(x, axis=1)
+    rows = np.arange(len(n))
+    high = ordered[rows, size - n, None]
+    low = ordered[rows, n - 1, None]
 
-    def side(threshold: float, better: np.ndarray) -> np.ndarray:
-        selected = better & np.isfinite(scores)
-        tied = scores == threshold
-        slots = n - selected.sum()
-        return (selected + tied * (slots / tied.sum())) / n
+    def side(threshold: np.ndarray, selected: np.ndarray) -> np.ndarray:
+        tied = x == threshold
+        slots = n - selected.sum(axis=1)
+        share = slots / tied.sum(axis=1)
+        return (selected + tied * share[:, None]) / n[:, None]
 
-    buys = side(ranked[-n], scores > ranked[-n])
-    sales = side(ranked[n - 1], scores < ranked[n - 1])
-    return pd.Series(buys - sales, index=pred_row.index)
+    # Une ligne constante produit deux pondérations identiques et un ordre net nul.
+    weights[active] = side(high, (x > high) & available) - side(low, x < low)
+    return weights
 
 
 def _portfolio_returns(weights: pd.DataFrame, realized: pd.DataFrame, fee: float) -> pd.DataFrame:
@@ -64,28 +80,42 @@ def _portfolio_returns(weights: pd.DataFrame, realized: pd.DataFrame, fee: float
     if isinstance(dates, pd.DatetimeIndex):
         starts[1:] = np.diff(dates.to_period("M").asi8) != 1
 
-    rows = []
+    # Le calcul des frais reste séquentiel puisque le capital du mois suivant
+    # dépend des ordres exécutés ce mois-ci. fsum préserve l’invariance à la
+    # permutation des colonnes, même si les contributions s’annulent presque.
+    advances = targets * (1 + monthly)
+    contributions = targets * monthly
+    turnover = np.empty(len(dates))
+    gross = np.empty(len(dates))
+    net = np.empty(len(dates))
     previous = np.zeros(len(weights.columns))
-    for i, (w, returns) in enumerate(zip(targets, monthly, strict=True)):
+    for i, w in enumerate(targets):
         if starts[i]:
             previous.fill(0)
-        turnover = fsum(np.abs(w - previous))
-        gross = fsum(w * returns)
-        net = gross - fee * turnover
-        if 1 + net <= 0:
+        turnover[i] = fsum(np.abs(w - previous))
+        gross[i] = fsum(contributions[i])
+        net[i] = gross[i] - fee * turnover[i]
+        if 1 + net[i] <= 0:
             raise ValueError(f"L’actif net est épuisé à la date {dates[i]}.")
-        rows.append((gross, net, turnover, int((w > 0).sum()), int((w < 0).sum())))
-        # Les quantités détenues n'ont pas changé pendant le mois. La valeur d'une
-        # position est rapportée au capital disponible après rendements et frais.
-        previous = w * (1 + returns) / (1 + net)
-    return pd.DataFrame(rows, index=dates.rename("date"), columns=["gross", "net", "turnover", "n_long", "n_short"])
+        previous = advances[i] / (1 + net[i])
+    return pd.DataFrame(
+        {
+            "gross": gross,
+            "net": net,
+            "turnover": turnover,
+            "n_long": (targets > 0).sum(axis=1),
+            "n_short": (targets < 0).sum(axis=1),
+        },
+        index=dates.rename("date"),
+    )
 
 
 def long_short_returns(
     predictions: pd.DataFrame, realized: pd.DataFrame, quantile: float = 0.2, fee: float = 0.001
 ) -> pd.DataFrame:
     """Les prévisions datées de t déterminent les positions détenues de t à t+1."""
-    weights = predictions.apply(quantile_weights, axis=1, quantile=quantile)
+    scores = predictions.to_numpy(dtype=float, na_value=np.nan)
+    weights = pd.DataFrame(_quantile_matrix(scores, quantile), index=predictions.index, columns=predictions.columns)
     return _portfolio_returns(weights, realized, fee)
 
 

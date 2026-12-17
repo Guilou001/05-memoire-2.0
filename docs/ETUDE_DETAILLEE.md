@@ -124,9 +124,9 @@ Le rang est strictement inférieur à la médiane dans 59 partitions au Canada e
 
 Le contrôle combinatoire complémentaire utilise les 28 paires de blocs possibles. Pour chaque paire, nous excluons les mois retenus et les treize mois de part et d’autre de l’estimation. Chaque intervalle de test non contigu commence en liquidités. Les [grilles canadienne](../results/tables/cpcv_sharpe_canada.csv) et [américaine](../results/tables/cpcv_sharpe_usa.csv) indiquent les moyennes des ratios définis par bloc. Les estimations peuvent utiliser des mois postérieurs aux blocs évalués. Ces résultats descriptifs n’entrent ni dans les prévisions chronologiques ni dans le calcul des 70 partitions.
 
-## 9. Portée des corrections et reproduction
+## 9. Portée de l’étude principale et reproduction
 
-Les résultats sont calculés sur les fichiers conservés pour cette étude. Le délai de publication de deux mois, le taux de trésorerie nul et les coûts de 0,10 % sont des hypothèses. Le biais de survie et les révisions des indicateurs ne peuvent être éliminés à partir des seuls fichiers disponibles. La période de test a déjà été examinée lors des versions précédentes.
+Les résultats sont calculés sur les fichiers conservés pour cette étude. Le délai de publication de deux mois, le taux de trésorerie nul et les coûts de 0,10 % sont des hypothèses. Les [expériences complémentaires](EXPERIENCES.md) reprennent séparément le choix des données économiques, les révisions et la composition des portefeuilles. Les résultats des 50 actions par pays restent conditionnels aux titres retenus. Le [protocole prospectif](PROTOCOLE_HORS_PERIODE.md) porte sur une autre période et sur des secteurs américains.
 
 Les fichiers publiés permettent de vérifier les résultats sans accès aux données brutes. Avec Python 3.12 et uv, ces commandes s’exécutent depuis la racine du dépôt.
 
@@ -144,7 +144,7 @@ Pour réestimer les modèles, il faut d’abord disposer des cours ajustés et d
 
 1. Télécharger les cours et les dates de séance avec `uv run python scripts/fetch_data.py`. Les fichiers déjà présents sont conservés.
 2. Déposer le fichier canadien mensuel équilibré et transformé `balanced_can_md.csv` sous `data/raw/macro_data.csv`. L’extrait de l’étude se termine en avril 2024. Le [site de la LCDMA](https://www.stevanovic.uqam.ca/DS_LCMD.html) diffuse des mises à jour. Des observations révisées peuvent entraîner des différences.
-3. Extraire `FRED-MD_2024m06.csv` de l’[archive de la Fed de Saint-Louis](https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/historical-vintages-of-fred-md-2015-01-to-2024-12.zip) et le déposer sous `data/raw/Fred-MD.csv`. Le lecteur accepte le fichier natif avec ses codes et l’extrait historique séparé par des points-virgules.
+3. Extraire `FRED-MD_2024m06.csv` de l’[archive de la Fed de Saint-Louis](https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/historical-vintages-of-fred-md-2015-01-to-2025-12.zip) et le déposer sous `data/raw/Fred-MD.csv`. Le lecteur accepte le fichier natif avec ses codes et l’extrait historique séparé par des points-virgules.
 4. Comparer au besoin les [empreintes des six fichiers](empreintes.sha256) avec `shasum -a 256 -c docs/empreintes.sha256`. Le fichier FRED-MD natif et l’extrait historique ont des présentations différentes. Nous avons vérifié l’égalité de leurs 126 séries après transformation.
 5. Lancer `make run` pour réestimer les deux variantes de chaque modèle, mettre à jour les résultats et redessiner les figures. La commande courte `uv run m2 run --country canada --fast` écrit ses résultats dans `results/essai/` et conserve les tableaux principaux.
 6. Pour compiler le [rapport](../rapport/rapport.pdf) à partir de sa [source](../rapport/rapport.typ), exécuter `typst compile --root . rapport/rapport.typ`.

@@ -1,0 +1,9 @@
+pays,variables,modele,premier_mois,dernier_mois,previsions,ecart_max,rangs_differents,ecart_net_max
+canada,macro,random_forest,2008-01-01,2024-03-01,9750,1.3877787807814457e-17,0,0.0
+canada,macro,extra_trees,2008-01-01,2024-03-01,9750,6.938893903907228e-18,0,0.0
+canada,prix,random_forest,2008-01-01,2024-03-01,9750,1.3877787807814457e-17,0,0.0
+canada,prix,extra_trees,2008-01-01,2024-03-01,9750,1.3877787807814457e-17,0,0.0
+usa,macro,random_forest,2008-01-01,2024-03-01,9750,2.7755575615628914e-17,0,0.0
+usa,macro,extra_trees,2008-01-01,2024-03-01,9750,6.938893903907228e-18,0,0.0
+usa,prix,random_forest,2008-01-01,2024-03-01,9750,1.0408340855860843e-17,0,0.0
+usa,prix,extra_trees,2008-01-01,2024-03-01,9750,6.938893903907228e-18,0,0.0

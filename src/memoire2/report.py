@@ -51,8 +51,10 @@ def _save(fig, results_dir, filename, note):
     path = results_dir / "figures" / f"{filename}.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.text(0.02, 0.025, note, fontsize=11.5, color=MUTED, va="bottom")
-    fig.savefig(path, dpi=160)
-    fig.savefig(path.with_suffix(".pdf"), metadata={"CreationDate": None})
+    for ax in fig.axes:
+        ax.set_facecolor("white")
+    fig.savefig(path, dpi=160, facecolor="white", transparent=False)
+    fig.savefig(path.with_suffix(".pdf"), facecolor="white", transparent=False, metadata={"CreationDate": None})
     plt.close(fig)
     return path
 
@@ -119,18 +121,6 @@ def _panels(fig, models, bounds, columns, *, width=0.221, percent=False):
         ax.set_title(name, color=INK, weight="bold", fontsize=15, loc="left", pad=13)
         for label, right, color in columns:
             ax.text(right, 1.04, label, transform=ax.transAxes, ha="right", fontsize=11.5, color=color, weight="bold")
-        for j in range(len(models)):
-            if j % 2:
-                ax.axhspan(
-                    j - 0.48,
-                    j + 0.48,
-                    xmin=-0.17 / width if not i else 0,
-                    xmax=0.38 / width,
-                    color="#F5F8FA",
-                    ec="none",
-                    clip_on=False,
-                    zorder=-2,
-                )
     return axes
 
 

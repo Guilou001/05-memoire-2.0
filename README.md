@@ -1,8 +1,8 @@
 # L’apport des données macroéconomiques à la prévision des rendements boursiers
 
-**Mémoire 2.0 · Guillaume Vaudescal · Canada et États-Unis · Janvier 2008 à avril 2024**
+**Mémoire 2.0 · Guillaume Vaudescal · Canada et États-Unis · Étude historique et suivi prospectif**
 
-[Mémoire de 2024](https://github.com/Guilou001/04-memoire-uqam-2024) · [Étude en PDF](rapport/rapport.pdf) · [Méthodologie et vérifications](docs/ETUDE_DETAILLEE.md) · [Tableaux de résultats](results/tables/)
+[Mémoire de 2024](https://github.com/Guilou001/04-memoire-uqam-2024) · [Étude en PDF](rapport/rapport.pdf) · [Millésimes et choix des titres](docs/EXPERIENCES.md) · [Suivi 2027–2029](docs/PROTOCOLE_HORS_PERIODE.md) · [Méthodologie et vérifications](docs/ETUDE_DETAILLEE.md) · [Tableaux de résultats](results/tables/)
 
 Lorsqu’on connaît l’évolution passée du cours d’une action, dans quelle mesure les données sur l’emploi, les prix et les taux d’intérêt nous permettent-elles de mieux prévoir son rendement ? L’ajout de ces données permet-il également de sélectionner les titres qui offriront les rendements les plus élevés le mois suivant ?
 
@@ -11,6 +11,8 @@ Nous avons estimé chacun des sept modèles une première fois à partir des cou
 Au Canada, l’ajout des données économiques améliore surtout les prévisions d’**Extra Trees**, un modèle qui combine les résultats de plusieurs arbres de décision. Or, si l’on attribue à chaque action la moyenne des 50 rendements prévus pour le mois, Extra Trees conserve presque toute sa précision.
 
 Le classement des titres canadiens selon les rendements prévus par Extra Trees est très peu lié à celui des rendements réalisés. Le portefeuille constitué à partir de ces prévisions perd **1,36 % par année après frais**.
+
+Nous avons ensuite repris la comparaison en tenant compte des dates de publication des données économiques et du renouvellement des entreprises cotées. Sur 49 secteurs américains, de juillet 2024 à juin 2026, les indicateurs améliorent la précision des prévisions d’Extra Trees **12 mois sur 24**.
 
 ## De la question du mémoire à la présente étude
 
@@ -93,6 +95,16 @@ Pour chaque tranche de 100 $ de capital, les achats et les ventes de la forêt 
 
 Avec les cours seuls, le portefeuille de la forêt aléatoire perd 6,39 % par année après frais. D’un mois à l’autre, l’avantage moyen de la version qui inclut les données économiques est de 0,67 point de pourcentage. L’erreur type de cette moyenne, estimée selon la [méthode de Newey et West](docs/ETUDE_DETAILLEE.md), est de 0,47 point. On ne peut donc exclure un écart moyen nul au seuil de 5 %.
 
+## À partir de quel tarif les coûts absorbent-ils le rendement du portefeuille ?
+
+[Jensen, Kelly, Malamud et Pedersen (2026)](https://research.cbs.dk/en/publications/machine-learning-and-the-implementable-efficient-frontier-2/) tiennent compte des coûts dès la sélection des positions. Nous avons conservé les prévisions et les règles de classement de l’étude pour examiner la sensibilité du rendement à 41 hypothèses de frais. Un point de base représente 0,01 % du montant négocié.
+
+![Rendement annuel composé après frais au Canada selon le coût de chaque achat et de chaque vente.](results/figures/couts_canada.png)
+
+Au Canada, le rendement annuel composé de la forêt aléatoire demeure positif à 12,5 points de base et devient négatif à 13. Pour Extra Trees, le changement de signe intervient entre 5,5 et 6 points de base. Au tarif de 10 points de base retenu dans l’étude, le rendement brut d’Extra Trees de 1,74 % devient une perte annuelle de 1,36 %.
+
+Le [tableau des simulations](results/tables/frais.csv) reprend les huit stratégies de chaque pays, avec et sans données économiques. Nous avons recalculé les montants négociés à chaque tarif, puisque les frais payés au cours des mois précédents modifient la valeur du portefeuille.
+
 ## Évolution des portefeuilles au Canada
 
 Afin de comparer les stratégies qui achètent et vendent à découvert, nous avons également constitué un portefeuille qui classe les actions selon leur momentum divisé par leur volatilité. Cette règle mécanique permet de maintenir le même nombre de titres de chaque côté sans avoir à estimer de modèle.
@@ -142,7 +154,17 @@ Dans un exercice distinct, nous avons réestimé les modèles en excluant deux p
 
 </details>
 
-## Portée des résultats
+## Que peut-on conclure des quatorze comparaisons de précision ?
+
+Chacun des sept modèles donne lieu à une comparaison dans chaque pays. Comme le soulignent [Harvey, Liu et Zhu](https://www.nber.org/papers/w20592), plus on examine de relations, plus on risque d’attribuer au pouvoir prédictif d’une variable un résultat obtenu par hasard.
+
+Pour chaque mois, nous calculons la réduction moyenne des écarts de prévision au carré lorsqu’on ajoute les indicateurs économiques. Nous divisons ensuite le gain moyen des 196 mois par son erreur type, qui mesure l’incertitude entourant cette moyenne.
+
+![Gain de précision rapporté à son erreur type pour chacun des sept modèles au Canada et aux États-Unis.](results/figures/precision_comparee.png)
+
+Au Canada, le gain moyen d’Extra Trees représente 2,60 fois son erreur type. Pour chacune des 14 comparaisons, nous avons calculé une valeur p bilatérale. Elle mesure la probabilité d’obtenir une statistique au moins aussi extrême si le gain moyen est nul. Extra Trees au Canada obtient la plus petite valeur p, soit 0,0094. Après [ajustement pour les 14 comparaisons par la méthode de Holm](results/tables/comparaisons.csv), elle atteint 0,132. Aucun gain ne franchit alors le seuil de 5 %.
+
+## La précision et le choix des titres
 
 Au Canada, l’ajout des indicateurs économiques fait passer le R² d’**Hist Gradient Boosting** de 0,15 % à −1,00 %. Pourtant, le rendement annuel composé de son portefeuille après frais passe de −6,89 % à 0,69 %.
 
@@ -150,22 +172,103 @@ Aux États-Unis, on observe l’inverse pour **Ridge non linéaire**. Le R² pas
 
 Les 50 rendements mensuels entrent dans le calcul du R². En revanche, pour un portefeuille de dix achats et de dix ventes, intervertir les titres classés au 25ᵉ et au 26ᵉ rang ne change aucune position. Intervertir les titres classés au 10ᵉ et au 11ᵉ rang modifie la composition du portefeuille.
 
-Notre échantillon comprend des sociétés encore présentes lors de la sélection. Il en résulte un **biais de survie**, puisque les titres retirés de la cote au cours de la période y sont sous-représentés. Nous supposons également des coûts de transaction uniformes et n’incluons pas les frais d’emprunt des titres vendus à découvert.
+## Quelle information économique était disponible à la date de formation ?
 
-La période étudiée recoupe celle du mémoire de 2024. Pour évaluer la stabilité des résultats sur de nouvelles observations, on pourrait appliquer les mêmes règles aux mois suivant avril 2024, en intégrant les entrées et les sorties de la cote.
+Au début d’avril 2024, le gestionnaire canadien connaissait déjà l’inflation du mois de février. Pour le produit intérieur brut (PIB), la [dernière publication disponible](results/tables/vintages_ca_calendrier.csv) datait du 28 mars et portait sur janvier. Dans une base téléchargée en juin, il peut retrouver les chiffres des deux mois, y compris des révisions publiées depuis avril.
+
+Les travaux de [Croushore et Stark (2001)](https://www.sciencedirect.com/science/article/abs/pii/S0304407601000720) nous amènent à distinguer la période que décrit un indicateur de la date à laquelle sa valeur est connue. Nous appelons **millésime** l’édition de la base publiée à une date donnée.
+
+Pour le Canada, nous avons retenu les [publications successives de Statistique Canada](https://www.statcan.gc.ca/en/developers/real-time-data-tables) sur le PIB de l’ensemble de l’économie, des biens et des services, ainsi que trois mesures de l’inflation fondamentale. L’apprentissage commence en janvier 2017. Nous évaluons les prévisions de janvier 2020 à avril 2024, soit 52 mois pour les 50 titres canadiens.
+
+Nous avons d’abord estimé Extra Trees à partir des cours seuls. Nous y avons ajouté les indicateurs publiés avant chaque décision. Puis, en conservant les mêmes mois d’observation, nous avons remplacé leurs valeurs par celles de juin 2024. Enfin, nous avons appliqué un délai uniforme de deux mois aux valeurs révisées.
+
+![Canada. Dispersion des R² et des rendements après frais sur vingt tirages des arbres pour les quatre versions d’Extra Trees.](results/figures/millesimes_canada.png)
+
+Les seuils utilisés par Extra Trees pour construire ses arbres sont en partie aléatoires. Pour déterminer dans quelle mesure les résultats dépendent de ces tirages, nous avons répété chaque estimation vingt fois. Le rendement annuel composé médian après frais s’établit à 8,86 % avec les cours seuls, à 13,64 % avec les publications historiques et à 16,12 % avec les valeurs révisées des mêmes mois.
+
+Sur les [vingt tirages](results/tables/vintages_ca.csv), l’ajout des données publiées améliore le rendement après frais dix-sept fois et le R² une seule fois. La corrélation de rang médiane passe de 0,021 à 0,047. Le classement des titres s’améliore donc légèrement, même si les rendements prévus s’éloignent généralement des rendements réalisés.
+
+Ces vingt estimations portent sur les mêmes 52 mois de Bourse. Si l’on calcule d’abord l’avantage moyen sur les vingt tirages pour chaque mois, on obtient un gain de 0,36 point de pourcentage par mois. Son [intervalle à 95 %](results/tables/vintages_ca_intervalles.csv) va de −0,86 à +1,58 point. Sur ces 52 mois, les données restent compatibles avec un avantage comme avec un désavantage des indicateurs économiques.
+
+## Les révisions ont-elles le même effet aux États-Unis ?
+
+Pour les États-Unis, nous disposons de 18 indicateurs comparables dans les [éditions successives de FRED-MD](docs/vintages_us.md). L’étude principale en utilise 126. Le mois indiqué sur un fichier peut précéder celui de sa diffusion. Par exemple, la Fed de Saint-Louis a annoncé la [publication du millésime de juillet 2016 le 4 août](https://fred.stlouisfed.org/news/2016/08/fred-md-has-been-updated-11).
+
+Nous utilisons le fichier daté de deux mois avant la formation du portefeuille. La dernière observation qu’il contient remonte alors à trois mois au minimum. Pour 84 des 3 528 observations économiques de la période d’évaluation, il faut remonter encore plus loin. Les éditions antérieures à 2015 sont des reconstitutions. Le calendrier demeure donc une approximation.
+
+| Extra Trees aux États-Unis, de janvier 2008 à avril 2024 | R² hors échantillon | Rendement annuel net composé |
+|---|---:|---:|
+| Cours seuls | 1,12 % | 0,34 % |
+| Millésimes historiques | −1,14 % | −4,87 % |
+| Valeurs de juin 2024 pour les mêmes mois | −2,04 % | −4,75 % |
+| Valeurs de juin 2024 avec un délai de deux mois | −2,60 % | −5,37 % |
+
+Le tableau présente les résultats du premier tirage. Entre la deuxième et la troisième ligne, les révisions accroissent le rendement annuel du portefeuille de 0,12 point de pourcentage. Dans le [deuxième tirage](results/tables/vintages_us.csv), elles le réduisent de 1,76 point. Dans les deux cas, les prévisions d’Extra Trees sont les plus précises avec les cours seuls.
+
+Dans quelle mesure ces deux portefeuilles détiennent-ils les mêmes titres ? Nous avons repris les dix achats et les dix ventes à découvert de chaque mois en conservant les mêmes dates d’observation et le même tirage des arbres.
+
+![Nombre moyen de positions communes aux portefeuilles américains d’Extra Trees construits à partir des valeurs historiques ou révisées des mêmes indicateurs.](results/figures/positions_revisions.png)
+
+Sur les [196 mois et les deux tirages](results/tables/vintages_us_positions.csv), les deux portefeuilles ont en moyenne **5,46 achats sur dix et 4,81 ventes à découvert sur dix en commun**. Même lorsque les rendements annuels sont proches, près de la moitié des positions diffèrent.
+
+## Quelles entreprises figurent dans les portefeuilles au début de la période ?
+
+En décembre 2007, le fonds iShares MSCI Canada (EWC) détenait des actions de Nortel. Le fonds iShares Core S&P 500 (IVV) détenait des actions de Lehman Brothers. En retenant uniquement des sociétés encore cotées à la fin de la période, nous écartons d’emblée certains titres que le gestionnaire aurait pu acheter. C’est ce qu’on appelle le **biais de survie**.
+
+![Poids des actions détenues à chaque fin d’année dont les symboles ne figurent plus dans les deux fonds en avril 2024.](results/figures/composition_fonds.png)
+
+Parmi les 108 lignes d’actions du fonds canadien en décembre 2007, 61 symboles ne figurent plus dans le relevé d’avril 2024. Ils représentaient **40,29 % de la valeur des actions du fonds**. Aux États-Unis, les 271 symboles absents sur 500 représentaient 37,25 % de cette valeur.
+
+Une fusion, un changement de symbole ou une sortie du fonds peuvent également expliquer une absence. Les [36 relevés de positions](results/tables/survie_fonds.csv) permettent de mesurer ce renouvellement. Pour estimer le biais de rendement des 50 titres de chaque pays, il faudrait suivre les sociétés à l’aide d’identifiants permanents et disposer des [rendements de radiation](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1997.tb03818.x).
+
+Nous avons donc repris l’exercice sur [49 portefeuilles sectoriels américains](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/Data_Library/det_49_ind_port.html) dont Kenneth French renouvelle la composition chaque année. Cette fois, le gestionnaire classe les secteurs. Chaque entreprise y occupe une place proportionnelle à sa valeur boursière.
+
+De janvier 2008 à avril 2024, le portefeuille d’Extra Trees constitué avec les cours seuls perd 3,83 % par année après frais. Avec les indicateurs historiques, il perd 3,91 %. La [comparaison sectorielle](docs/survie.md) porte également sur une pondération égale des entreprises et tient compte du délai de diffusion des données dans une estimation distincte.
+
+## Que donnent les prévisions après avril 2024 ?
+
+[McLean et Pontiff (2016)](https://afajof.org/issue/volume-71-issue-1/) étudient ce qu’il advient de la prévisibilité des rendements au-delà de la période initialement étudiée. Nous avons retenu deux cycles annuels complets de composition des portefeuilles sectoriels, de juillet 2024 à juin 2026. Les rendements correspondants étaient déjà publics au moment de l’étude.
+
+Nous avons [fixé les règles avant le calcul](docs/PROTOCOLE_HORS_PERIODE.md). Les deux versions d’Extra Trees restent estimées sur les observations allant jusqu’en avril 2024. Pour tenir compte du délai de diffusion des portefeuilles de recherche, les caractéristiques boursières s’arrêtent quatre mois avant le mois de formation.
+
+![Prévisions des 49 secteurs américains. Gain mensuel de précision et rendement cumulé des deux portefeuilles après frais de juillet 2024 à juin 2026.](results/figures/hors_periode.png)
+
+Les données économiques réduisent la moyenne des écarts au carré **12 mois sur 24**. Sur l’ensemble des 1 176 rendements sectoriels, le R² s’établit à 4,22 % pour les cours seuls et à 2,78 % avec les indicateurs. L’[intervalle à 95 % du gain moyen de précision](results/tables/hors_periode_intervalle.csv) comprend zéro.
+
+Le rendement annuel composé après frais s’établit à 7,25 % avec les cours seuls et à −0,64 % avec les indicateurs. Si l’on applique aussi le délai de quatre mois aux rendements servant à l’apprentissage, la dernière position admissible remonte à février 2024. Les rendements passent alors à [3,42 % et 2,84 %](results/tables/hors_periode_sensibilite.csv). L’écart de rendement dépend donc beaucoup des derniers mois utilisés pour estimer le modèle.
+
+## Comment évaluer les prévisions sur une période encore inconnue ?
+
+Nous avons réservé les 36 mois de janvier 2027 à décembre 2029 à une évaluation prospective. Les [deux prévisions de chacun des 49 secteurs pour janvier 2027](results/prospectif/2027-01.json) ont été enregistrées en décembre 2026, avant de connaître les rendements du mois.
+
+Le critère principal est la réduction moyenne des écarts de prévision au carré. Nous comparerons les deux versions d’Extra Trees sur les mêmes secteurs et les mêmes mois. La dernière position prendra fin à la première clôture de janvier 2030. Le [protocole](docs/PROTOCOLE_HORS_PERIODE.md) exige un enregistrement préalable pour chacun des 36 mois.
+
+## Temps de calcul et vérification des résultats
+
+L’estimation des arbres de la forêt aléatoire représente une part importante du temps de calcul. Nous avons réparti cette tâche entre plusieurs processeurs et réutilisé les composantes principales lorsque les modèles portent sur les mêmes observations d’apprentissage.
+
+![Temps médians avant et après optimisation pour les sept modèles, la forêt aléatoire et les 32 simulations de portefeuille.](results/figures/bench_calcul.png)
+
+Pour les [six répétitions canadiennes de 2015](docs/performances.md), la durée médiane d’estimation et de prévision des sept modèles passe de 4,00 à 1,09 seconde. L’estimation des arbres utilise quinze fils d’exécution au lieu de deux.
+
+Nous avons également écrit en [C++](native/frais.cpp) le calcul des frais pour les 32 portefeuilles et les 41 tarifs. Sur dix répétitions, ce calcul prend [2,69 millisecondes en médiane](results/tables/bench_frais.csv), comparativement à 38,13 millisecondes avec NumPy, hors compilation. La réestimation complète des deux pays conserve les mêmes classements et les 7 056 rendements mensuels nets de l’étude principale.
 
 ## Reproduire les résultats
 
-Les [données de validation, prévisions et rendements mensuels](results/) permettent de vérifier les chiffres et de produire les sept graphiques sans télécharger les cours. Avec Python 3.12 et [uv](https://docs.astral.sh/uv/), on peut procéder de la façon suivante.
+Les [données de validation, prévisions et rendements mensuels](results/) permettent de vérifier les chiffres et de produire les quatorze graphiques sans télécharger les cours. Avec Python 3.12 et [uv](https://docs.astral.sh/uv/), on peut procéder de la façon suivante.
 
 ```bash
 uv sync --locked --all-extras
 uv run pytest
 uv run python scripts/placebo.py
+uv run python scripts/comparaisons.py
+uv run python scripts/frais.py
 uv run m2 figures --country both
+uv run python scripts/figures_etude.py
+uv run python scripts/bench_figure.py
 ```
 
-Le [protocole détaillé](docs/ETUDE_DETAILLEE.md) précise comment obtenir les données brutes et réestimer les modèles. Les tableaux présentent séparément les [résultats canadiens](results/tables/walk_forward_canada.csv) et [américains](results/tables/walk_forward_usa.csv).
+Le [protocole détaillé](docs/ETUDE_DETAILLEE.md) et la [note sur les expériences complémentaires](docs/EXPERIENCES.md) précisent comment obtenir les données brutes et réestimer les modèles. Les tableaux présentent séparément les [résultats canadiens](results/tables/walk_forward_canada.csv) et [américains](results/tables/walk_forward_usa.csv).
 
 [![Tests Python](https://github.com/Guilou001/05-memoire-2.0/actions/workflows/ci.yml/badge.svg)](https://github.com/Guilou001/05-memoire-2.0/actions/workflows/ci.yml)
 
@@ -175,6 +278,8 @@ Le [protocole détaillé](docs/ETUDE_DETAILLEE.md) précise comment obtenir les 
 We estimated seven monthly stock return models on 50 stocks in each country, first using price histories alone and then adding domestic economic indicators. Over 196 months, forecast accuracy improved for Extra Trees, random forests, Elastic Net and nonlinear Ridge in Canada. Only nonlinear Ridge improved in the United States.
 
 For Canadian Extra Trees, replacing all 50 stock forecasts with their monthly average reduced the out-of-sample R² from 1.411% to 1.406%. The average monthly rank correlation between predicted and realized returns was 0.0007. The portfolio based on these forecasts lost 1.36% per year after transaction costs.
+
+We also compared historical releases with revised Canadian and US economic data and examined 49 annually reconstituted US industry portfolios. From July 2024 to June 2026, adding economic indicators improved forecast accuracy in 12 of 24 months. These returns were already public. The separate prospective test covers 2027–2029. We recorded January 2027 forecasts in December 2026.
 
 </details>
 

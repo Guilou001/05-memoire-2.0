@@ -24,3 +24,28 @@ Pour chaque mois, nous calculons la moyenne sur les 49 secteurs des écarts de p
 En complément, nous publions le R² par rapport à zéro, le rendement annuel composé avant et après frais, et la fréquence mensuelle des gains de précision. Les dix secteurs les mieux classés sont achetés et les dix derniers vendus à découvert. Les ex æquo se partagent les places disponibles. Chaque groupe représente une fois le capital. Les opérations coûtent 0,10 % du montant négocié, sur poids après variation des cours. On part de liquidités et on valorise avant liquidation finale, sans intérêt ni frais d’emprunt. Ces portefeuilles de recherche ne reproduisent pas des instruments directement négociables.
 
 Le critère principal demeure inchangé quels que soient les résultats secondaires ou ceux de la période historique.
+
+## Mise en œuvre et calendrier des résultats
+
+L’[engagement sur le calendrier et les paramètres](https://github.com/Guilou001/05-memoire-2.0/commit/50621a01d56eb900ec09a9c4fb10a195a98334cf) précède le calcul du prolongement historique dans cette étude. Les [98 prévisions de janvier 2027](../results/prospectif/2027-01.json) ont été [enregistrées en décembre 2026](https://github.com/Guilou001/05-memoire-2.0/commit/35645acefc7351290c003951171b217f0ee8a456). Elles utilisent les rendements sectoriels jusqu’au 30 septembre 2026 et [FRED-MD de novembre 2026](https://www.stlouisfed.org/-/media/project/frbstl/stlouisfed/research/fred-md/monthly/2026-11-md.csv), soit des observations au plus tard en octobre. Le fichier contient les empreintes des deux sources, la date de création à Montréal et deux prévisions par secteur.
+
+Depuis le dossier de travail qui conserve l’archive sectorielle initiale, la commande mensuelle est `uv run python scripts/hors_periode.py prevoir --download`. Elle télécharge les éditions du mois dans un dossier séparé, à partir des adresses publiques connues. Elle ne peut produire que le mois suivant et refuse d’écraser un enregistrement. Les prévisions doivent ensuite être horodatées dans le dépôt avant le début du mois. L’horloge locale seule ne constitue pas une preuve indépendante. Cette commande ne planifie aucune exécution et ne publie rien.
+
+Après la sortie de la dernière position de décembre 2029, la commande `uv run python scripts/hors_periode.py evaluer --secteurs CHEMIN_ARCHIVE` requiert les 36 fichiers et les 37 premières clôtures mensuelles. Le contrôle des dates publiques des enregistrements reste nécessaire. Si un mois manque, on publiera le suivi partiel en le signalant comme tel.
+
+## Prolongement historique et vérifications complémentaires
+
+Les [résultats des 24 mois](../results/tables/hors_periode.csv) portent sur les positions de juillet 2024 à juin 2026. L’ajout des indicateurs réduit l’écart quadratique moyen 12 fois. En points de pourcentage au carré, le gain moyen vaut −0,72 et son [intervalle à 95 %](../results/tables/hors_periode_intervalle.csv) va de −5,32 à +3,88. Les CSV utilisent des rendements décimaux. Les écarts au carré sont donc multipliés par 10 000 pour cette présentation.
+
+Les [contrôles de sensibilité](../results/tables/hors_periode_sensibilite.csv) ont été conçus après estimation. La dernière cible de l’apprentissage fixé en avril 2024 se termine le 1er mai. Si nous appliquons aussi le délai de quatre mois aux rendements réalisés disponibles au début de juillet, la dernière cible admissible est celle de février. Elle se termine en mars. L’estimation arrêtée en février fournit donc le contrôle le plus prudent pour cette fenêtre historique. Les deux dates se situent bien avant la première décision prospective.
+
+| Dernière cible et traitement du rendement maximal | Cours seuls, net par an | Avec indicateurs, net par an |
+|---|---:|---:|
+| Avril 2024, protocole enregistré | 7,25 % | −0,64 % |
+| Avril 2024, précision de la source | 7,38 % | −2,93 % |
+| Février 2024, protocole de calcul initial | 3,42 % | 2,84 % |
+| Février 2024, précision de la source | 3,07 % | 1,51 % |
+
+En mars 2020, le rendement quotidien maximal publié pour les secteurs pharmaceutique et du commerce de détail est de 7,29 %. En recalculant ce rendement à partir des indices cumulés, les deux nombres diffèrent d’environ 2,2 × 10⁻¹⁴ point de pourcentage. Le classement distingue alors deux valeurs identiques à la précision publiée. Nous avons réestimé les modèles en arrondissant le maximum quotidien au centième de point de pourcentage. L’écart de rendement annuel change, ce qui illustre la sensibilité des arbres au rang d’une observation d’apprentissage.
+
+Dans les quatre estimations, l’avantage moyen de précision reste négatif et l’intervalle contient zéro. Le protocole prospectif de janvier 2027 conserve la règle initiale. Aucune de ces variantes ne change les prévisions déjà enregistrées.
