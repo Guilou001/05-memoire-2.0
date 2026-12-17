@@ -1,7 +1,16 @@
 {
-  "train": ["2001-05", "2024-04"],
-  "historical": ["2024-07", "2026-06"],
-  "prospective": ["2027-01", "2029-12"],
+  "train": [
+    "2001-05",
+    "2024-04"
+  ],
+  "historical": [
+    "2024-07",
+    "2026-06"
+  ],
+  "prospective": [
+    "2027-01",
+    "2029-12"
+  ],
   "n_sectors": 49,
   "price_lag_months": 4,
   "model": "extra_trees",
@@ -15,5 +24,26 @@
   "primary": "mean_monthly_mse_prices_minus_macro",
   "hac_lags": 3,
   "critical": 1.96,
-  "industry_zip_sha256": "40f34cf571d1f6ae4aed9474ef4445adfdd06a34f6bd826b5830853d50d68353"
+  "industry_zip_sha256": "40f34cf571d1f6ae4aed9474ef4445adfdd06a34f6bd826b5830853d50d68353",
+  "vintage_lag_months": 2,
+  "series": [
+    "CUMFNS",
+    "UNRATE",
+    "FEDFUNDS",
+    "TB3MS",
+    "GS5",
+    "GS10",
+    "HOUST",
+    "PERMIT",
+    "RPI",
+    "INDPRO",
+    "CLF16OV",
+    "PAYEMS",
+    "MANEMP",
+    "EXCAUSx",
+    "M1SL",
+    "M2SL",
+    "CPIAUCSL",
+    "PCEPI"
+  ]
 }
