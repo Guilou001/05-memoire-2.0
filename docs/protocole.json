@@ -1,0 +1,19 @@
+{
+  "train": ["2001-05", "2024-04"],
+  "historical": ["2024-07", "2026-06"],
+  "prospective": ["2027-01", "2029-12"],
+  "n_sectors": 49,
+  "price_lag_months": 4,
+  "model": "extra_trees",
+  "n_estimators": 300,
+  "min_samples_leaf": 50,
+  "max_features": 0.3,
+  "seed": 123,
+  "macro_series": 18,
+  "fee": 0.001,
+  "quantile": 0.2,
+  "primary": "mean_monthly_mse_prices_minus_macro",
+  "hac_lags": 3,
+  "critical": 1.96,
+  "industry_zip_sha256": "40f34cf571d1f6ae4aed9474ef4445adfdd06a34f6bd826b5830853d50d68353"
+}
